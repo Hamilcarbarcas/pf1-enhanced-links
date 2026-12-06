@@ -473,6 +473,8 @@ Each selection on the item has:
   `Sorcerer Bloodline` tag. That way one shared feature offers only the chosen
   bloodline's feats.
 - **Picks**: how many picks it gives.
+- **Per pick** (Both items only): the picks come again each time the item itself is
+  picked. A repeatable "Favored Terrain (Planes)" picked twice gives two plane picks.
 - **Heading**: the title shown when picking. Blank uses the item's name.
 - **Class**: the class tag whose level counts, for an item with no associated class
   such as a general feat. Blank uses the associated class. With neither, a picked

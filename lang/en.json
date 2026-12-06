@@ -140,6 +140,8 @@
   "PF1EL.Sel.Remove": "Remove",
   "PF1EL.Sel.RemoveRow": "Remove selection",
   "PF1EL.Sel.Picks": "Picks",
+  "PF1EL.Sel.PerPick.Label": "Per pick",
+  "PF1EL.Sel.PerPick.Hint": "Picks again each time this feature is picked.",
   "PF1EL.Sel.Heading": "Heading",
   "PF1EL.Sel.Class": "Class",
   "PF1EL.Sel.ClassBlank": "Associated class",

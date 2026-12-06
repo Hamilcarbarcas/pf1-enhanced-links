@@ -49,7 +49,7 @@ const newRow = () => ({ id: foundry.utils.randomID(8), label: "", tags: [], list
 
 // Fields saved as numbers, as checkboxes, or as a spell level where blank takes the default.
 const NUMBER_FIELDS = { count: 1, perDay: 0 };
-const CHECK_FIELDS = ["domain", "bonusKnown"];
+const CHECK_FIELDS = ["domain", "bonusKnown", "perPick"];
 const SPELL_LEVEL_FIELDS = { spellMin: 0, spellMax: 9 };
 
 /** A stored uuid as a link to its item, a folder name, or a struck-out uuid when it is gone. */
@@ -174,8 +174,15 @@ function rowMarkup(item, row, { editable, tagList, spellList }) {
         <div class="${MARKER}-tags">${chips}${entry}</div>
         ${remove}
       </div>
-      <div class="${MARKER}-line">
+      <div class="${MARKER}-line${getRole(item) === "both" ? ` ${MARKER}-per-pick` : ""}">
         ${cell("PF1EL.Sel.Picks", `<input type="number" data-field="count" value="${row.count}" min="1" step="1"${dis}>`)}
+        ${
+          getRole(item) === "both"
+            ? `<label class="checkbox ${MARKER}-check" data-tooltip="PF1EL.Sel.PerPick.Hint"><input type="checkbox" data-field="perPick"${
+                row.perPick ? " checked" : ""
+              }${dis}/> ${esc(t("PF1EL.Sel.PerPick.Label"))}</label>`
+            : ""
+        }
         ${cell(
           "PF1EL.Sel.Heading",
           `<input type="text" data-field="label" value="${esc(row.label)}" placeholder="${esc(item.name)}"${dis}>`

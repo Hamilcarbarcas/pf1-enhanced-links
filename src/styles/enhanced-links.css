@@ -250,6 +250,11 @@ table.item-links td.item-name .el-rename.active {
   width: 100%;
 }
 
+.pf1el-sel .pf1el-sel-line.pf1el-sel-per-pick {
+  grid-template-columns: 4.5em auto 1fr 1fr;
+  align-items: end;
+}
+
 .pf1el-sel .pf1el-sel-line.pf1el-sel-spell {
   grid-template-columns: 1fr 1fr;
 }

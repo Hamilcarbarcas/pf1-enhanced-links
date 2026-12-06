@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- **Per pick** on a selection of a Both item: its picks come again each time the item
+  itself is picked, so a repeatable option that grants a pick of its own gives one
+  pick per time it was taken. Each of those picks is gained at the level of the matching
+  time the item was picked (`@item.slotLevel`).
 - **Class level and HP on supplements**: a class row on the system's Supplements tab can set
   the level and HP the class arrives with, such as a race's racial Hit Dice. HP takes a formula
   with `@level` and `@hd`.

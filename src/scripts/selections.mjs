@@ -171,6 +171,8 @@ export function getSelections(item) {
         list: textList(row.list),
         levelClass: text(row.levelClass),
         count: Math.max(1, Math.floor(Number(row.count) || 1)),
+        // The count is per time the feature itself was picked (a repeatable Both option).
+        perPick: row.perPick === true,
         grantAs: SPELL_MODES.includes(row.grantAs) ? row.grantAs : GRANT_AS.asIs,
         perDay: Math.max(0, Math.floor(Number(row.perDay ?? 1) || 0)),
         domain: row.domain === true,
@@ -224,12 +226,14 @@ export function ruleCount(option) {
 export function slotsOf(item) {
   if (!grantsPicks(item)) return [];
   const stored = flagsOf(item)[PICKS_FLAG] ?? {};
+  const timesPicked = Math.max(1, Math.floor(Number(flagsOf(item)[COUNT_FLAG])) || 1);
   return getSelections(item).map((row) => {
+    const count = row.perPick ? row.count * timesPicked : row.count;
     const made = Array.isArray(stored[row.id]) ? stored[row.id].map(text).filter(Boolean) : [];
-    const picks = made.slice(0, row.count);
+    const picks = made.slice(0, count);
     const chosen = flagsOf(item)[PICK_CLASS_FLAG]?.[row.id];
     const classes = picks.map((_, i) => (Array.isArray(chosen) ? text(chosen[i]) : ""));
-    return { row, picks, classes, open: row.count - picks.length };
+    return { row, picks, classes, open: count - picks.length };
   });
 }
 
@@ -376,6 +380,13 @@ export function gainedLevel(feature, depth = 0) {
   // Picked itself: the level of the slot that picked it.
   const from = depth < 5 ? pickedFor(feature) : null;
   if (from) {
+    // A Per pick row on a repeatable pick: the Nth pick belongs to the Nth time its host was picked.
+    const perPick = getSelections(from.feature).find((r) => r.id === from.rowId);
+    if (perPick?.perPick) {
+      const levels = hostLevels(from.feature, depth + 1);
+      const level = levels[Math.floor(from.index / perPick.count)] ?? levels.at(-1);
+      if (level !== undefined) return level;
+    }
     const level = gainedLevel(from.feature, depth + 1);
     if (level !== null) return level;
     // A slot with no recorded level of its own is judged at its class's level.
@@ -388,6 +399,21 @@ export function gainedLevel(feature, depth = 0) {
   const threshold = Number(flagsOf(parent)[GRANTED]?.[feature.id]?.threshold);
   if (threshold > 0) return threshold;
   return null;
+}
+
+/** The level of every slot holding a repeatable pick, lowest first. */
+function hostLevels(host, depth) {
+  const levels = [];
+  for (const feature of host.actor.items) {
+    for (const { picks } of slotsOf(feature)) {
+      for (const uuid of picks) {
+        if (grantedItem(feature, uuid)?.id !== host.id) continue;
+        const level = gainedLevel(feature, depth);
+        if (level !== null) levels.push(level);
+      }
+    }
+  }
+  return levels.sort((a, b) => a - b);
 }
 
 /**
