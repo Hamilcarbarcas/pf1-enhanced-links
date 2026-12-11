@@ -27,6 +27,8 @@
   item under **Granted by**. A child that is a general feat adds 1 to the character's feat total,
   so it doesn't use up a feat, whatever granted it: a class feature, a racial trait, or another
   feat. A feat that steps aside for its pick still counts once, through the pick.
+- **Child items nest on the Inventory and Combat tabs** as they do on the Features tab, such
+  as the other end of a double weapon under the weapon.
 - **Collapsible child items**: a caret beside a parent's first child hides its children
   behind a short row showing how many are hidden. Remembered per user.
 - **Section counts skip child items**: Little Helper's **Count** box in a Features tab

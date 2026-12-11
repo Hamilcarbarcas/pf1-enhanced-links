@@ -668,9 +668,9 @@ An item another item brought onto the character is that item's **child**: a pick
 from Selections, a system Supplement, a grant from the Class Features tab, a class's
 own level-up feature, or anything linked by hand on the system's Children tab.
 
-- **Listed under its parent.** On the Features tab, a child in the same section as
-  its parent is moved under it and indented. A child in another section (a feat
-  picked by a class feature) stays where it is.
+- **Listed under its parent.** On the Features, Inventory, and Combat tabs, a child in
+  the same section as its parent is moved under it and indented. A child in another
+  section (a feat picked by a class feature) stays where it is.
 - **Collapsible.** Click the caret beside a parent's first child to hide its
   children. A short row with the caret and the number of hidden items takes their
   place. Hover over it to see their names, and click it to show them again. Each

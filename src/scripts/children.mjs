@@ -6,8 +6,8 @@
  *   • Cost: a child that is a general feat adds 1 to the actor's feat maximum, named
  *     after its parent, so it never uses up a feat. Replaces the picks-only rule of
  *     § Bonus feats.
- *   • Nesting: on the Features tab, a child listed in the same section as its parent
- *     is moved under the parent and indented. A granting feature's Nest under adds a
+ *   • Nesting: on the Features, Inventory and Combat tabs, a child listed in the same
+ *     section as its parent is moved under the parent and indented. A granting feature's Nest under adds a
  *     display-only host for it and its picks (Rage Power (lvl 2) under Rage Powers).
  *   • Collapsing: a caret on a parent's first child row hides its children behind
  *     one short row. Saved per user (user flag, parent item uuids).
@@ -111,7 +111,10 @@ Hooks.on("pf1AddDefaultChanges", (actor, changes) => {
   }
 });
 
-// ─── Nesting on the Features tab ────────────────────────────────────────────────
+// ─── Nesting ────────────────────────────────────────────────────────────────────
+
+/** Sections whose rows nest: the Features, Inventory and Combat tabs. */
+const NESTED_LISTS = ":is(.feats-body, .inventory-body, .attacks-body) ol.item-list";
 
 /**
  * Map of item id -> the actor's copy of the item its Nest under names, for every
@@ -254,7 +257,7 @@ function restripe(list, on) {
   }
 }
 
-// ─── Nesting ────────────────────────────────────────────────────────────────────
+// ─── Drawing the rows ───────────────────────────────────────────────────────────
 
 function applyNesting(actor, lists) {
   const parents = parentMap(actor);
@@ -405,12 +408,12 @@ Hooks.on("renderActorSheet", (app, html) => {
   const actor = app.actor;
   if (!actor?.items?.size) return;
   const root = html instanceof HTMLElement ? html : html?.[0];
-  const lists = root?.querySelectorAll(".feats-body ol.item-list");
+  const lists = root?.querySelectorAll(NESTED_LISTS);
   if (!lists?.length) return;
   try {
     applyNesting(actor, [...lists]);
   } catch (err) {
-    console.error("PF1 Enhanced Links | nesting child features failed on", actor.name, err);
+    console.error("PF1 Enhanced Links | nesting child items failed on", actor.name, err);
     return;
   }
   queueMicrotask(() => {
