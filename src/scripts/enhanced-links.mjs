@@ -18,6 +18,7 @@
 
 import { decorateScriptRows, deleteScriptsFor } from "./create-scripts.mjs";
 import { decorateRenameRows, deleteRenameFor } from "./renames.mjs";
+import { decorateLinkFlagRows, deleteLinkFlagsFor } from "./link-flags.mjs";
 import { SPELL_KINDS, kindLabel } from "./spellcasting.mjs";
 import { bookStatus, resetBook } from "./supplement-book.mjs";
 
@@ -523,6 +524,7 @@ function wireControls(panel, ctx) {
 
   decorateScriptRows(panel, { item, kind, editable: ctx.editable });
   decorateRenameRows(panel, { item, kind, editable: ctx.editable });
+  decorateLinkFlagRows(panel, { item, kind, editable: ctx.editable });
 
   panel.querySelectorAll("a.delete-link").forEach((a) =>
     a.addEventListener("click", async (ev) => {
@@ -779,10 +781,11 @@ async function removeEntry({ item, kind, index }) {
     [removed] = cfg.items.splice(index, 1);
     await setSpellSupplements(item, cfg);
   }
-  // The row's create scripts and rename go with it.
+  // The row's create scripts, rename and flags go with it.
   if (removed?.uuid) {
     await deleteScriptsFor(item, kind, removed.uuid);
     await deleteRenameFor(item, kind, removed.uuid);
+    await deleteLinkFlagsFor(item, kind, removed.uuid);
   }
 }
 

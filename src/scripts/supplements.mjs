@@ -17,6 +17,7 @@
 import { MODULE_ID } from "./enhanced-links.mjs";
 import { SCRIPT_TAB, runCreateScripts } from "./create-scripts.mjs";
 import { renameFor, renameFields } from "./renames.mjs";
+import { linkFlagsFor, linkFlagFields } from "./link-flags.mjs";
 import { inTeardown } from "./engine.mjs";
 import { heldBack } from "./supplement-prereqs.mjs";
 import "./supplement-levels.mjs"; // class rows' starting level and HP (§ Feature 12)
@@ -73,7 +74,7 @@ function batchFor(actorId) {
  * `fresh` marks a just-created copy (setting off, or a type that isn't
  * de-duplicated): a parent already claiming another copy of the same source made
  * that one, not this one. `created` marks any just-created item: only that one
- * takes a parent's new name (§ Feature 8).
+ * takes a parent's new name (§ Feature 8) and row flags (§ Feature 13).
  */
 async function claim(actor, itemId, newAliases = [], { fresh = false, created = false } = {}) {
   const item = actor.items.get(itemId);
@@ -105,17 +106,25 @@ async function claim(actor, itemId, newAliases = [], { fresh = false, created = 
   const update = {};
   if (!Array.isArray(stored) || added.length) update[`flags.${MODULE_ID}.${CLAIMS}`] = [...claims];
   if (aliases.length !== (item.getFlag(MODULE_ID, ALIASES) ?? []).length) update[`flags.${MODULE_ID}.${ALIASES}`] = aliases;
-  // The first maker with a new name renames it, before any create script runs.
-  let renamed = false;
+  // The first maker with a new name renames it, and every maker adds its row flags
+  // (§ Feature 13), before any create script runs.
+  let visible = false;
   if (created) {
     const makers = fresh ? added : linking;
     const name = makers.map((p) => renameFor(p, SCRIPT_TAB.supplements, matchOf(p).uuid)).find(Boolean);
     if (name && name !== item.name) {
       Object.assign(update, renameFields(item.toObject(), name));
-      renamed = true;
+      visible = true;
+    }
+    for (const p of makers) {
+      const fields = linkFlagFields(linkFlagsFor(p, SCRIPT_TAB.supplements, matchOf(p).uuid));
+      if (Object.keys(fields).length) {
+        Object.assign(update, fields);
+        visible = true;
+      }
     }
   }
-  if (Object.keys(update).length) await item.update(update, renamed ? {} : { render: false });
+  if (Object.keys(update).length) await item.update(update, visible ? {} : { render: false });
 
   for (const parent of added) {
     await runCreateScripts({ parent, child: item, kind: SCRIPT_TAB.supplements, source: matchOf(parent).uuid });

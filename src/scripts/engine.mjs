@@ -38,6 +38,7 @@ import {
 } from "./enhanced-links.mjs";
 import { SCRIPT_TAB, scriptsFor, runCreateScripts } from "./create-scripts.mjs";
 import { applyRename, renameFor } from "./renames.mjs";
+import { applyLinkFlags, hasLinkFlags } from "./link-flags.mjs";
 import { dedupeEnabled, dataKeys, findExisting, isManaged, referencers } from "./dedupe.mjs";
 import { BOOK_FLAG, resolveBook, settleBookChoices } from "./supplement-book.mjs";
 import { hasSpellcasting, hasSpellcastingLedger, listTagOf, maxLevelOf, reconcileSpellcasting } from "./spellcasting.mjs";
@@ -469,12 +470,13 @@ async function buildDesired(actor, parent, resolve) {
     // A pool only means something for a counted spell-like ability; unpooled
     // spell-like grants stack onto an existing copy instead.
     const poolId = spelllike && uses && !uses.atWill && POOL_IDS.includes(pool) ? pool : "";
-    // A row with create scripts or a rename makes its own variant (cold fireball), so
+    // A row with create scripts, a rename or flags makes its own variant (cold fireball), so
     // merging it with another parent's copy would lose one version or the other.
     const scripted =
       spelllike &&
       (scriptsFor(parent, SCRIPT_TAB.spellSupplements, uuid).length > 0 ||
-        !!renameFor(parent, SCRIPT_TAB.spellSupplements, uuid));
+        !!renameFor(parent, SCRIPT_TAB.spellSupplements, uuid) ||
+        hasLinkFlags(parent, SCRIPT_TAB.spellSupplements, uuid));
     let gateQty;
     let bookId;
     let needsSpelllikeBook = false;
@@ -1022,8 +1024,11 @@ async function reconcileParent(actor, parent, resolve) {
       }
       const built = await d.build();
       if (!built) continue;
-      // A row's new name (§ Feature 8); a pick has none.
-      if (d.kind !== "selection") applyRename(built, parent, tabOf(d.kind), d.source);
+      // A row's new name (§ Feature 8) and flags (§ Feature 13); a pick has neither.
+      if (d.kind !== "selection") {
+        applyRename(built, parent, tabOf(d.kind), d.source);
+        applyLinkFlags(built, parent, tabOf(d.kind), d.source);
+      }
 
       // Class features, picks and gated supplements: one the actor already has is shared, not copied.
       if (dedupe && (d.kind === "classFeature" || d.kind === "selection" || d.kind === "supplement")) {

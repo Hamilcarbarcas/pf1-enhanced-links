@@ -143,6 +143,7 @@ export function decorateLevelRows(panel, { item, editable }) {
     const before =
       cell.querySelector(".el-prereq") ??
       cell.querySelector(".el-rename") ??
+      cell.querySelector(".el-flags") ??
       cell.querySelector(".el-scripts") ??
       cell.querySelector("a.source-item");
     if (before) cell.insertBefore(btn, before);

@@ -119,6 +119,39 @@ table.item-links td.item-name .el-rename.active {
   color: var(--color-text-hyperlink, #ff6400);
 }
 
+/* Per-row flags button, between the rename and the script controls (§ Feature 13). */
+table.item-links td.item-name .el-flags {
+  flex: 0 0 auto;
+  margin-left: 0.35rem;
+  font-size: 0.8em;
+  opacity: 0.6;
+}
+
+table.item-links td.item-name .el-flags:hover,
+table.item-links td.item-name .el-flags.active {
+  opacity: 1;
+}
+
+table.item-links td.item-name .el-flags.active {
+  color: var(--color-text-hyperlink, #ff6400);
+}
+
+.el-flags-dialog .el-flags-editor fieldset {
+  margin: 0.5rem 0;
+}
+
+.el-flags-dialog .el-flags-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  margin-bottom: 0.3rem;
+}
+
+.el-flags-dialog .el-flags-row input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* Archetype ("replaces class features") section */
 .enhanced-links-tab .el-archetype {
   margin-top: 0.75rem;

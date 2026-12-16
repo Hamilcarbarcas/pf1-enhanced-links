@@ -217,6 +217,22 @@ the original name.
 - Like scripts, a new name applies the next time the row creates its item, and a
   renamed spell-like spell never stacks with another copy.
 
+## Flags on links
+
+The same rows can also set item flags on the item they add. Click
+<i class="fa-solid fa-flag"></i> in the row's name cell, between the rename and script
+icons, and list boolean flags and dictionary flags (name and value), as on an item's
+Advanced tab: a *Bloodline Arcana* supplement can arrive with a boolean `arcana` flag, or a
+*Ki Pool* with a dictionary `kiClass: monk`. The icon is highlighted while any flag is
+set, and its tooltip lists them.
+
+- The flags are added to the item's own. A dictionary flag the item already has takes
+  the row's value; nothing is removed.
+- Only an item the link **creates** gets them. On the Supplements and Class Features
+  tabs, an item the actor already had is left alone.
+- Like scripts and renames, flags apply the next time the row creates its item, and a
+  spell-like spell with row flags never stacks with another copy.
+
 ## No duplicate linked items
 
 PF1's own **Supplements** create a new copy every time an item linking them is added,
@@ -268,7 +284,7 @@ already on a character, it also says what's still short.
   arriving with the item.
 - If another item on the character links the same supplement without requirements, that
   item adds it as usual.
-- Renames and create scripts on the row still apply when the supplement arrives.
+- Renames, flags, and create scripts on the row still apply when the supplement arrives.
 - A character's existing copy of the item doesn't pick up rows added in the compendium later;
   a fresh copy does.
 

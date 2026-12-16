@@ -93,7 +93,7 @@ export function decorateRenameRows(panel, { item, kind, editable }) {
       ? game.i18n.format("PF1EL.Rename.Set", { name: esc(name) })
       : game.i18n.localize("PF1EL.Rename.Add");
     btn.innerHTML = `<i class="fa-solid fa-i-cursor" inert></i>`;
-    const before = cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
+    const before = cell.querySelector(".el-flags") ?? cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
     if (before) cell.insertBefore(btn, before);
     else cell.append(btn);
 

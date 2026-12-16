@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- **Flags on links**: a row on the Class Features, Spell Supplements, or Supplements tab can
+  set boolean and dictionary item flags on the item it adds.
 - **Per pick** on a selection of a Both item: its picks come again each time the item
   itself is picked, so a repeatable option that grants a pick of its own gives one
   pick per time it was taken. Each of those picks is gained at the level of the matching

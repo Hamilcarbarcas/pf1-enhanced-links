@@ -326,7 +326,7 @@ export function decoratePrereqRows(panel, { item, editable }) {
     if (why) tip += `<br>${esc(t("PF1EL.Prereq.NotYet", { why }))}`;
     btn.dataset.tooltip = tip;
     btn.innerHTML = `<i class="fa-solid ${prereq ? "fa-lock" : "fa-lock-open"}" inert></i>`;
-    const before = cell.querySelector(".el-rename") ?? cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
+    const before = cell.querySelector(".el-rename") ?? cell.querySelector(".el-flags") ?? cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
     if (before) cell.insertBefore(btn, before);
     else cell.append(btn);
 
