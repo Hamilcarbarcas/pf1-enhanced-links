@@ -5,7 +5,7 @@
  *
  *   @item.slotLevel       the level the item was gained at: its class association,
  *                         the level of the slot that picked it, or the level on the
- *                         Class Features row that made it. 0 when nothing records one.
+ *                         leveled Supplements row that made it. 0 when nothing records one.
  *   @item.pickCount       how many slots hold a repeatable pick (1 for anything else).
  *   @item.countSince.<t>  how many of the actor's active items carry tag <t>
  *                         (pf1.utils.createTag: "Weapon Training" -> weaponTraining)
@@ -34,7 +34,7 @@ function tagLevels(actor) {
   const out = new Map();
   for (const item of actor.items) {
     if (!item.isActive) continue;
-    const keys = new Set((item.system?.tags ?? []).map((t) => pf1.utils.createTag(String(t))).filter(Boolean));
+    const keys = new Set([...(item.system.tags ?? [])].map((t) => pf1.utils.createTag(String(t))).filter(Boolean));
     if (!keys.size) continue;
     const level = gainedLevel(item) ?? 0;
     const weight = pickCount(item);
@@ -63,9 +63,9 @@ function valuesFor(item) {
   return values;
 }
 
-Hooks.on("pf1PrepareBaseActorData", (actor) => cache.delete(actor));
+Hooks.on("pf1.actor.prepareBaseData", (actor) => cache.delete(actor));
 
-Hooks.on("pf1GetRollData", (doc, result) => {
+Hooks.on("pf1.rollData", (doc, result) => {
   // Item roll data only; an action's roll data starts from its item's, so it has these already.
   if (!(doc instanceof Item) || !doc.actor || !doc.id || !result?.item) return;
   try {

@@ -3,29 +3,27 @@
 
 import { MODULE_ID, getAssociatedClass } from "./enhanced-links.mjs";
 import { makeCollapsible } from "../common/sheet/collapse.mjs";
+import { registerSheetSection } from "../common/sheet/inject.mjs";
 import {
-  BOOK_TYPES,
   CAST_FLAG,
   KINDS,
-  PROGRESSIONS,
   SPELL_KINDS,
   WHENS,
+  bookTypes,
   canClassTie,
   className,
   getSpellcasting,
   grantSystemOf,
-  grantedBookOf,
   hostsSpellcasting,
   kindLabel,
-  modifiedBookOf,
   parseLevels,
+  progressions,
   psionicsActive,
-  reconcileSpellcasting,
-  resetTarget,
-  resolveRows,
-} from "./spellcasting.mjs";
+} from "./casting-config.mjs";
+import { CHOICE_FLAG, resetTarget, resolveRows } from "./casting-advance.mjs";
+import { grantedBookOf, modifiedBookOf } from "./casting-profiles.mjs";
+import { HD_CLASS, profileOf } from "./profiles.mjs";
 
-const LOG = "PF1 Enhanced Links |";
 const MARKER = "pf1el-cast";
 const ICON = "fa-solid fa-hat-wizard";
 
@@ -36,24 +34,22 @@ const spellbooksApi = () => (game.modules.get(SPELLBOOKS)?.active ? game.modules
 /** How many slot rules an item carries, or 0 when the other module is absent. */
 const slotRuleCount = (item) => spellbooksApi()?.getItemRules?.(item)?.length ?? 0;
 
-const t = (key) => game.i18n.localize(key);
+const t = (key, data) => _loc(key, data);
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
-/** Save the rows. On an actor, apply them on this client so no GM has to be connected. */
-async function saveRows(item, rows) {
-  await item.update({ [`flags.${MODULE_ID}.${CAST_FLAG}.advance`]: rows }, { render: false });
-  if (item.actor) await reconcileSpellcasting(item.actor);
-}
+/** Save the rows. On an actor, the engine applies them. */
+const saveRows = (item, rows) => saveConfig(item, { advance: rows });
 
-/** Save config keys under the spellcasting flag, then apply as saveRows does. */
-async function saveConfig(item, changes) {
+/** Save config keys under the spellcasting flag. The section redraws itself. */
+function saveConfig(item, changes) {
   const update = {};
   for (const [key, value] of Object.entries(changes)) update[`flags.${MODULE_ID}.${CAST_FLAG}.${key}`] = value;
-  await item.update(update, { render: false });
-  if (item.actor) await reconcileSpellcasting(item.actor);
+  return item.update(update, { render: false });
 }
 
-const PROGRESSION_LABELS = { high: "PF1.High", med: "PF1.Medium", low: "PF1.Low" };
+const typeOptions = () => bookTypes().map((k) => [k, t(pf1.config.spellcasting.type[k].label)]);
+const scaleOptions = () => progressions().map((k) => [k, t(pf1.config.spellcasting.scale[k].label)]);
+const abilityOptions = () => Object.entries(pf1.config.abilities).map(([k, label]) => [k, t(label)]);
 
 /** The Modify block: each setting can be left unchanged. */
 function modifyMarkup(item, m, editable) {
@@ -71,15 +67,11 @@ function modifyMarkup(item, m, editable) {
   const actor = item.actor;
   let status = "";
   if (actor) {
-    const bookId = modifiedBookOf(actor, item.id);
-    const label = bookId ? actor.system?.attributes?.spells?.spellbooks?.[bookId]?.label || bookId : null;
-    const line = label ? game.i18n.format("PF1EL.Cast.Mod.Applied", { book: label }) : t("PF1EL.Cast.Mod.NotApplied");
+    const label = profileOf(actor, modifiedBookOf(actor, item))?.name;
+    const line = label ? _loc("PF1EL.Cast.Mod.Applied", { book: label }) : t("PF1EL.Cast.Mod.NotApplied");
     status = `<p class="notes">${esc(line)}</p>`;
   }
 
-  const types = BOOK_TYPES.map((k) => [k, t(pf1.config.spellcasting.type[k] ?? k)]);
-  const progressions = PROGRESSIONS.map((k) => [k, t(PROGRESSION_LABELS[k])]);
-  const abilities = Object.entries(pf1.config.abilities).map(([k, label]) => [k, t(label)]);
   const spells = SPELL_KINDS.map((k) => [k, kindLabel(k)]);
   const yesNo = [
     ["true", t("PF1.Yes")],
@@ -90,12 +82,12 @@ function modifyMarkup(item, m, editable) {
   return `
     <p class="notes">${t("PF1EL.Cast.ModifyHint")}</p>
     ${status}
-    ${group(t("PF1.SpellcastingAbility"), select("ability", abilities, m.ability))}
-    ${group(t("PF1.Type"), select("type", types, m.type))}
-    ${group(t("PF1.Spellcasting.Progression.Label"), select("progression", progressions, m.progression))}
-    ${group(t("PF1.Spellcasting.Type.Label"), select("spells", spells, m.spells))}
-    ${group(t("PF1.HasCantrips"), select("cantrips", yesNo, m.cantrips === null ? "" : String(m.cantrips)))}
-    ${group(t("PF1.DomainSlotValue"), number("domain", m.domain ?? "", ` min="0" placeholder="${esc(keep[1])}"`))}
+    ${group(t("PF1.Spellcasting.Ability"), select("ability", abilityOptions(), m.ability))}
+    ${group(t("PF1.Type"), select("type", typeOptions(), m.type))}
+    ${group(t("PF1.Spellcasting.Config.Scale.Label"), select("progression", scaleOptions(), m.progression))}
+    ${group(t("PF1.Spellcasting.Kind.Label"), select("spells", spells, m.spells))}
+    ${group(t("PF1.Spellcasting.Config.Cantrips"), select("cantrips", yesNo, m.cantrips === null ? "" : String(m.cantrips)))}
+    ${group(t("PF1.Spellcasting.Config.DomainSlots.Label"), number("domain", m.domain ?? "", ` min="0" placeholder="${esc(keep[1])}"`))}
     ${group(
       t("PF1EL.Cast.Book.List"),
       `<input type="text" data-mod="listTag" value="${esc(m.listTag)}" placeholder="${esc(keep[1])}"${dis}>`
@@ -145,26 +137,19 @@ function grantMarkup(item, cfg, editable) {
   const psionic = grantSystemOf(book) === "psionic";
   let status = "";
   if (actor) {
-    const bookId = grantedBookOf(actor, item.id, psionic ? "psionic" : "spell");
-    const data = psionic
-      ? actor.getFlag("pf1-psionics", "manifesters")?.[bookId]
-      : actor.system?.attributes?.spells?.spellbooks?.[bookId];
-    const label = bookId ? data?.label || data?.name || bookId : null;
-    const line = label ? game.i18n.format("PF1EL.Cast.Book.Granted", { book: label }) : t("PF1EL.Cast.Book.NotGranted");
+    const label = profileOf(actor, grantedBookOf(actor, item.id))?.name;
+    const line = label ? _loc("PF1EL.Cast.Book.Granted", { book: label }) : t("PF1EL.Cast.Book.NotGranted");
     status = `<p class="notes">${esc(line)}</p>`;
   }
 
   // A class-tied item may count its class's levels or Hit Dice; others only Hit Dice.
   const sources = [
     ["class", t("PF1EL.Cast.Book.LevelClass")],
-    ["hd", t("PF1.HitDie")],
+    ["hd", t("PF1.HitDie.many")],
   ];
   const levelSource = canClassTie(item)
     ? group(t("PF1EL.Cast.Book.LevelSource"), select("levelSource", sources, book.levelSource))
     : "";
-  const types = BOOK_TYPES.map((k) => [k, t(pf1.config.spellcasting.type[k] ?? k)]);
-  const progressions = PROGRESSIONS.map((k) => [k, t(PROGRESSION_LABELS[k])]);
-  const abilities = Object.entries(pf1.config.abilities).map(([k, label]) => [k, t(label)]);
   // Psionic is offered while pf1-psionics is on, or already chosen.
   const kinds = psionicsActive() || psionic ? [...SPELL_KINDS, "psionic"] : SPELL_KINDS;
   const spells = kinds.map((k) => [k, kindLabel(k)]);
@@ -177,7 +162,7 @@ function grantMarkup(item, cfg, editable) {
     ${status}
     ${group(t("PF1EL.Cast.Book.Name"), text("name", book.name, item.name))}
     ${levelSource}
-    ${group(t("PF1.Spellcasting.Type.Label"), select("spells", spells, book.spells))}
+    ${group(t("PF1.Spellcasting.Kind.Label"), select("spells", spells, book.spells))}
     ${spellOnly(`${group(t("PF1EL.Cast.Book.List"), text("listTag", book.listTag, "wizard"))}
     <p class="notes">${t("PF1EL.Cast.Book.ListHint")}</p>
     ${group(
@@ -185,14 +170,14 @@ function grantMarkup(item, cfg, editable) {
       `<input type="number" data-book="maxLevel" value="${book.maxLevel ?? ""}" step="1" min="0" max="9"${dis}>`
     )}
     <p class="notes">${t("PF1EL.Cast.Book.MaxLevelHint")}</p>
-    ${group(t("PF1.Type"), select("type", types, book.type))}`)}
-    ${group(t("PF1.Spellcasting.Progression.Label"), select("progression", progressions, book.progression))}
-    ${group(t("PF1.SpellcastingAbility"), select("ability", abilities, book.ability))}
-    ${spellOnly(group(t("PF1.DomainSlotValue"), number("domain", book.domain, ' min="0"')))}
+    ${group(t("PF1.Type"), select("type", typeOptions(), book.type))}`)}
+    ${group(t("PF1.Spellcasting.Config.Scale.Label"), select("progression", scaleOptions(), book.progression))}
+    ${group(t("PF1.Spellcasting.Ability"), select("ability", abilityOptions(), book.ability))}
+    ${spellOnly(group(t("PF1.Spellcasting.Config.DomainSlots.Label"), number("domain", book.domain, ' min="0"')))}
     ${group(t("PF1.LevelOffset"), number("clOffset", book.clOffset))}
     <div class="form-group">
       <label class="checkbox"><input type="checkbox" data-book="cantrips"${book.cantrips ? " checked" : ""}${dis}/> ${t(
-        "PF1.HasCantrips"
+        "PF1.Spellcasting.Config.Cantrips"
       )}</label>
     </div>
     ${spellOnly(spellbooksApi()?.renderBookSettings ? `<div class="${MARKER}-book-settings"></div>` : "")}`;
@@ -201,7 +186,7 @@ function grantMarkup(item, cfg, editable) {
 /** The Special slots block: a way into the other module's rule editor. Class-tied items only. */
 function slotsMarkup(item) {
   if (!spellbooksApi()?.openRules || !canClassTie(item)) return "";
-  const label = game.i18n.format("PF1EL.Cast.Slots.Edit", { count: slotRuleCount(item) });
+  const label = _loc("PF1EL.Cast.Slots.Edit", { count: slotRuleCount(item) });
   // Just the names: the other module's editor has the rest.
   const names = spellbooksApi()?.getItemRuleNames?.(item) ?? [];
   const list = names.length
@@ -278,7 +263,7 @@ function sectionMarkup(item, editable) {
   let noClass = "";
   if (resolved && rows.length && !resolved.live) noClass = `<p class="notes">${t("PF1EL.Cast.NoClassNote")}</p>`;
   else if (resolved?.rows.some((r) => r.ownOnly)) {
-    const note = game.i18n.format("PF1EL.Cast.OwnClassNote", { class: className(actor, resolved.tag) });
+    const note = _loc("PF1EL.Cast.OwnClassNote", { class: className(actor, resolved.tag) });
     noClass = `<p class="notes">${esc(note)}</p>`;
   }
   const add = editable
@@ -316,25 +301,25 @@ function badgeText(cfg, slotRules = 0) {
   return parts.join(", ");
 }
 
-/** Draw the section, replacing `old` in place when given. */
-function draw(app, tab, old = null) {
-  const item = app.item;
-  const editable = app.isEditable;
+const configuredOf = (item) => {
   const cfg = getSpellcasting(item);
-  const slotRules = slotRuleCount(item);
-  const configured = !!cfg.mode || cfg.advance.length > 0 || slotRules > 0;
+  return !!cfg.mode || cfg.advance.length > 0 || slotRuleCount(item) > 0;
+};
+
+const section = registerSheetSection({
+  id: `${MODULE_ID}.spellcasting`,
+  host: "item",
+  part: "advanced",
   // Nothing to show on a sheet that can't be edited.
-  if (!editable && !configured) return void old?.remove();
+  when: (app) => hostsSpellcasting(app.item) && (app.isEditable || configuredOf(app.item)),
+  render: (app) => sectionMarkup(app.item, app.isEditable),
+  activate,
+});
 
-  const holder = document.createElement("div");
-  holder.innerHTML = sectionMarkup(item, editable);
-  const section = holder.firstElementChild;
+function activate(app, root, { editable }) {
+  const { item } = app;
+  const redraw = () => section.refresh(app);
 
-  // The kit sorts it among the Advanced tab's other sections.
-  if (old) old.replaceWith(section);
-  else tab.append(section);
-
-  const redraw = () => draw(app, tab, section);
   const rowOf = (el) => el.closest("tr[data-row]")?.dataset.row;
   const edit = async (rowId, change) => {
     const rows = getSpellcasting(item).advance;
@@ -345,19 +330,19 @@ function draw(app, tab, old = null) {
   };
 
   // The Spellbook settings are the other module's: it draws and saves them. Its DESIGN § 26.
-  const bookSettings = section.querySelector(`.${MARKER}-book-settings`);
+  const bookSettings = root.querySelector(`.${MARKER}-book-settings`);
   if (bookSettings) {
     const book = getSpellcasting(item).book;
-    const tag = book.levelSource === "hd" ? "_hd" : getAssociatedClass(item) ?? "";
+    const tag = book.levelSource === "hd" ? HD_CLASS : getAssociatedClass(item) ?? "";
     spellbooksApi()?.renderBookSettings(item, bookSettings, { editable, tag });
   }
 
-  section.querySelector(`.${MARKER}-slots`)?.addEventListener("click", (ev) => {
+  root.querySelector(`.${MARKER}-slots`)?.addEventListener("click", (ev) => {
     ev.preventDefault();
     spellbooksApi()?.openRules(item);
   });
 
-  section.querySelector(`.${MARKER}-add`)?.addEventListener("click", async (ev) => {
+  root.querySelector(`.${MARKER}-add`)?.addEventListener("click", async (ev) => {
     ev.preventDefault();
     const rows = getSpellcasting(item).advance;
     rows.push({ id: foundry.utils.randomID(8), kind: "arcane", when: "all", levels: [] });
@@ -365,7 +350,7 @@ function draw(app, tab, old = null) {
     redraw();
   });
 
-  for (const a of section.querySelectorAll(`.${MARKER}-delete`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-delete`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const rowId = rowOf(ev.currentTarget);
@@ -377,24 +362,22 @@ function draw(app, tab, old = null) {
     });
   }
 
-  for (const a of section.querySelectorAll(`.${MARKER}-reset`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-reset`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       await resetTarget(item, rowOf(ev.currentTarget));
       // A reset that changed nothing on the item leaves the sheet as it was.
-      if (section.isConnected) redraw();
+      redraw();
     });
   }
 
-  section.querySelector("[data-mode]")?.addEventListener("change", async (ev) => {
-    ev.stopPropagation();
+  root.querySelector("[data-mode]")?.addEventListener("change", async (ev) => {
     await saveConfig(item, { mode: ev.currentTarget.value || null });
-    if (section.isConnected) redraw();
+    redraw();
   });
 
-  for (const el of section.querySelectorAll("[data-mod]")) {
-    el.addEventListener("change", async (ev) => {
-      ev.stopPropagation();
+  for (const el of root.querySelectorAll("[data-mod]")) {
+    el.addEventListener("change", async () => {
       const key = el.dataset.mod;
       // Blank means "leave this setting alone".
       let value = el.value.trim();
@@ -407,22 +390,19 @@ function draw(app, tab, old = null) {
     });
   }
 
-  for (const el of section.querySelectorAll("[data-book]")) {
-    el.addEventListener("change", async (ev) => {
-      ev.stopPropagation();
+  for (const el of root.querySelectorAll("[data-book]")) {
+    el.addEventListener("change", async () => {
       let value = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) || 0 : el.value.trim();
       // Blank means no cap, which 0 (cantrips only) can't stand for.
       if (el.dataset.book === "maxLevel") value = el.value.trim() === "" ? null : Math.clamp(Math.floor(Number(el.value) || 0), 0, 9);
       await saveConfig(item, { [`book.${el.dataset.book}`]: value });
       // Psionic shows a different set of fields.
-      if (el.dataset.book === "spells" && section.isConnected) redraw();
+      if (el.dataset.book === "spells") redraw();
     });
   }
 
-  // The sheet submits on change; these controls save themselves.
-  for (const el of section.querySelectorAll("[data-field]")) {
-    el.addEventListener("change", async (ev) => {
-      ev.stopPropagation();
+  for (const el of root.querySelectorAll("[data-field]")) {
+    el.addEventListener("change", async () => {
       const field = el.dataset.field;
       const tr = el.closest("tr[data-row]");
       await edit(tr.dataset.row, (row) => (row[field] = field === "levels" ? parseLevels(el.value) : el.value));
@@ -435,48 +415,44 @@ function draw(app, tab, old = null) {
     });
   }
 
-  makeCollapsible(app, section, {
+  makeCollapsible(app, root, {
     key: "spellcasting",
     marker: MARKER,
-    configured,
-    badge: badgeText(cfg, slotRules),
+    configured: configuredOf(item),
+    badge: badgeText(getSpellcasting(item), slotRuleCount(item)),
     title: t("PF1EL.Cast.Toggle"),
     niche: true,
   });
 }
 
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (!item || !hostsSpellcasting(item)) return;
-  try {
-    const root = html?.[0] ?? html;
-    const tab = root.querySelector('.tab[data-tab="advanced"]');
-    if (!tab) return;
-    const body = tab.querySelector(":scope > .flexcol") ?? tab;
-    body.querySelector(`:scope > .${MARKER}`)?.remove();
-    draw(app, body);
-  } catch (err) {
-    console.error(LOG, "spellcasting section failed", err);
+// The engine's writes render nothing, so an open feature sheet, on any client, redraws its
+// targets and its book's name when they land.
+function refreshFor(item, changed = null) {
+  const relevant = item.type === "spellcasting" || !!changed?.flags?.[MODULE_ID]?.[CHOICE_FLAG];
+  if (!relevant || !item.actor) return;
+  for (const app of foundry.applications.instances.values()) {
+    if (app.document instanceof Item && app.document.actor === item.actor) section.refresh(app);
   }
+}
+Hooks.on("createItem", (item) => refreshFor(item));
+Hooks.on("deleteItem", (item) => refreshFor(item));
+Hooks.on("updateItem", (item, changed) => refreshFor(item, changed));
+
+// A class sheet: spellcasting is set on a class feature, so a class without its own keeps
+// PF1's and pf1-psionics' casting sections hidden (CSS). DESIGN.md § Feature 6 › Class spellcasting.
+Hooks.on("renderItemSheetPF", (app) => {
+  const { item, element } = app;
+  if (item.type !== "class") return;
+  element.classList.toggle(`${MARKER}-nocast`, !item.system.casting?.type);
+  element.classList.toggle(`${MARKER}-nomanifest`, !item.system.manifesting?.progression);
 });
 
-// Class sheets. Spellcasting is set on a class feature, so a class without its own
-// keeps PF1's and pf1-psionics' casting sections hidden (CSS, since pf1-psionics
-// draws its section after this hook). DESIGN.md § Feature 6 › Class spellcasting.
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (item?.type !== "class") return;
-  try {
-    const root = html?.[0] ?? html;
-    const casts = !!item.system?.casting?.type;
-    root.classList.toggle(`${MARKER}-nocast`, !casts);
-    root.classList.toggle(`${MARKER}-nomanifest`, !item.system?.manifesting?.progression);
-    if (casts && !root.querySelector(`.${MARKER}-class-note`)) {
-      root
-        .querySelector(".spellcasting-type")
-        ?.insertAdjacentHTML("afterend", `<p class="notes ${MARKER}-class-note">${esc(t("PF1EL.Cast.ClassNotice"))}</p>`);
-    }
-  } catch (err) {
-    console.error(LOG, "class sheet spellcasting failed", err);
-  }
+registerSheetSection({
+  id: `${MODULE_ID}.class-note`,
+  host: "item",
+  part: "details",
+  anchor: ".spellcasting-type",
+  required: true,
+  when: (app) => app.item.type === "class" && !!app.item.system.casting?.type,
+  render: () => `<p class="notes ${MARKER}-class-note">${esc(t("PF1EL.Cast.ClassNotice"))}</p>`,
 });

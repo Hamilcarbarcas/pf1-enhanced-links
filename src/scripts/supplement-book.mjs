@@ -2,8 +2,9 @@
  * only while their item is worn. DESIGN.md § Spellbook by kind. */
 
 import { MODULE_ID, MODE, getSpellSupplements } from "./enhanced-links.mjs";
-import { candidates } from "./spellcasting.mjs";
-import { BOOK_ACTION_ID, onReservedUse, reservedActions } from "./reserved.mjs";
+import { candidates } from "./casting-advance.mjs";
+import { profileOf } from "./profiles.mjs";
+import { BOOK_ACTION_ID, holdsActions, onReservedUse, reservedUpdate } from "./reserved.mjs";
 
 // On the on-actor copy: the book its kind-mode spells go to.
 export const BOOK_FLAG = "supplementBook";
@@ -19,7 +20,7 @@ function routesByKind(item) {
   return cfg.mode === MODE.kind && cfg.items.length > 0;
 }
 
-/** In-use core books of the item's kind: [{ system, book, label }]. */
+/** Profiles of the item's kind: [{ system, book, label }]. */
 export function bookCandidates(actor, item) {
   return candidates(actor, { kind: getSpellSupplements(item).kind }, null);
 }
@@ -40,10 +41,9 @@ export function bookStatus(item) {
   const actor = item.actor;
   if (!actor || !routesByKind(item)) return null;
   const recorded = flagsOf(item)[BOOK_FLAG];
-  const books = actor.system?.attributes?.spells?.spellbooks ?? {};
   if (recorded) {
-    const book = books[recorded];
-    return { label: book?.label || book?.name || recorded, chosen: true, live: !!resolveBook(actor, item) };
+    const label = profileOf(actor, recorded)?.name ?? recorded;
+    return { label, chosen: true, live: !!resolveBook(actor, item) };
   }
   return { label: "", chosen: false, live: false };
 }
@@ -55,7 +55,7 @@ export function bookStatus(item) {
 export async function settleBookChoices(actor, { skip = new Set(), dormant = false } = {}) {
   const updates = [];
   for (const item of actor.items) {
-    if (skip.has(item.id) || item.hasActions !== true) continue;
+    if (skip.has(item.id) || !holdsActions(item)) continue;
     const kind = routesByKind(item);
     if (!kind && !item.actions?.has(BOOK_ACTION_ID)) continue;
     const update = { _id: item.id };
@@ -65,8 +65,7 @@ export async function settleBookChoices(actor, { skip = new Set(), dormant = fal
       if (list.length === 1) update[`flags.${MODULE_ID}.${BOOK_FLAG}`] = list[0].book;
       else want = list.length > 1;
     }
-    const actions = reservedActions(item, BOOK_ACTION_ID, want);
-    if (actions) update["system.actions"] = actions;
+    Object.assign(update, reservedUpdate(item, BOOK_ACTION_ID, want));
     if (Object.keys(update).length > 1) updates.push(update);
   }
   if (!updates.length) return false;
@@ -81,14 +80,14 @@ export async function chooseBook(item) {
   const actor = item.actor;
   if (!actor || openDialogs.has(item.uuid)) return;
   const list = bookCandidates(actor, item);
-  if (!list.length) return void ui.notifications.warn(game.i18n.format("PF1EL.Book.Warn.NoBooks", { item: item.name }));
+  if (!list.length) return void ui.notifications.warn(_loc("PF1EL.Book.Warn.NoBooks", { item: item.name }));
 
   const esc = foundry.utils.escapeHTML;
   const options = list.map((c) => `<option value="${esc(c.book)}">${esc(c.label)}</option>`).join("");
   const content = `
-    <p>${esc(game.i18n.format("PF1EL.Book.Dialog.Intro", { item: item.name }))}</p>
+    <p>${esc(_loc("PF1EL.Book.Dialog.Intro", { item: item.name }))}</p>
     <div class="form-group">
-      <label for="pf1el-book">${esc(game.i18n.localize("PF1EL.Book.Label"))}</label>
+      <label for="pf1el-book">${esc(_loc("PF1EL.Book.Label"))}</label>
       <div class="form-fields"><select id="pf1el-book" name="book">${options}</select></div>
     </div>`;
 
@@ -96,10 +95,10 @@ export async function chooseBook(item) {
   let picked;
   try {
     picked = await foundry.applications.api.DialogV2.prompt({
-      window: { title: game.i18n.format("PF1EL.Book.Dialog.Title", { item: item.name }) },
+      window: { title: _loc("PF1EL.Book.Dialog.Title", { item: item.name }) },
       content,
       ok: {
-        label: game.i18n.localize("PF1EL.Cast.Dialog.Confirm"),
+        label: _loc("PF1EL.Cast.Dialog.Confirm"),
         callback: (event, button) => button.form.elements.book.value,
       },
       rejectClose: false,
@@ -113,14 +112,14 @@ export async function chooseBook(item) {
 
 /** Clear the recorded book. Its grants go, and the action returns if a choice is needed. */
 export function resetBook(item) {
-  return item.update({ [`flags.${MODULE_ID}.-=${BOOK_FLAG}`]: null });
+  return item.update({ [`flags.${MODULE_ID}.${BOOK_FLAG}`]: _del });
 }
 
 onReservedUse(BOOK_ACTION_ID, chooseBook);
 
 // ─── Worn-only use ──────────────────────────────────────────────────────────────
 
-const requiresWorn = (parent) => parent.isPhysical === true && getSpellSupplements(parent).requireWorn;
+const requiresWorn = (parent) => parent.system.isPhysical === true && getSpellSupplements(parent).requireWorn;
 
 /**
  * The unworn item that keeps a granted spell from being used, or null. Every Spell
@@ -142,7 +141,7 @@ function blockedBy(spell) {
 }
 
 const refuse = (parent, spell) =>
-  ui.notifications.warn(game.i18n.format("PF1EL.Worn.Refused", { spell: spell.name, item: parent.name }));
+  ui.notifications.warn(_loc("PF1EL.Worn.Refused", { spell: spell.name, item: parent.name }));
 
 // pf1-new-script-hooks: refuse before the attack dialog opens.
 Hooks.on("pf1PreAttackDialog", (actionUse) => {
@@ -153,7 +152,7 @@ Hooks.on("pf1PreAttackDialog", (actionUse) => {
 });
 
 // Without it the use gets this far, past the dialog.
-Hooks.on("pf1PreActionUse", (actionUse) => {
+Hooks.on("pf1.action.prepared", (actionUse) => {
   const parent = blockedBy(actionUse?.item);
   if (!parent) return;
   refuse(parent, actionUse.item);

@@ -19,12 +19,12 @@ const A = "Compendium.astora-mod.feats.Item.aaa";
 const B = "Compendium.astora-mod.feats.Item.bbb";
 
 test("normalize: numbers floored, blanks and zeros dropped, empty skill rows removed", () => {
-  const p = R.normalize({ uuid: A, bab: "6.7", hd: "", skills: [{ skill: "acr", ranks: "15" }, { skill: "", ranks: 5 }, { skill: "clm", ranks: 0 }] });
+  const p = R.normalize({ uuid: A, bab: "6.7", hd: "", skills: [{ skill: "acrobatics", ranks: "15" }, { skill: "", ranks: 5 }, { skill: "climb", ranks: 0 }] });
   assert.deepEqual(p, {
     uuid: A,
     bab: 6,
     hd: null,
-    skills: [{ skill: "acr", sub: null, ranks: 15 }],
+    skills: [{ skill: "acrobatics", sub: null, ranks: 15 }],
     skillsAny: false,
     features: [],
     featuresAny: false,
@@ -33,7 +33,7 @@ test("normalize: numbers floored, blanks and zeros dropped, empty skill rows rem
 });
 
 test("prereqFor: by uuid through the key function; an empty entry reads as none", () => {
-  const stored = [{ uuid: A, skills: [{ skill: "acr", ranks: 15 }] }, { uuid: B }];
+  const stored = [{ uuid: A, skills: [{ skill: "acrobatics", ranks: 15 }] }, { uuid: B }];
   const key = (u) => u.toLowerCase();
   assert.equal(R.prereqFor(stored, A.toUpperCase(), key).skills[0].ranks, 15);
   assert.equal(R.prereqFor(stored, B, key), null);
@@ -49,88 +49,88 @@ test("withPrereq: replaces the old entry, and clearing removes it", () => {
   assert.deepEqual(list.map((e) => e.uuid), [A]);
 });
 
-const skills = {
-  acr: { rank: 15 },
-  crf: { rank: 0, subSkills: { crf1: { rank: 4 }, crf2: { rank: 9 } } },
-  kar: { rank: 3 },
-  kps: { rank: 11 },
-  kma: { rank: 2 },
-  per: { rank: 0 },
+/** An actor's skills as statsOf builds them: "craft.alchemy" is a subskill of craft. */
+const skill = (id, rank, name = id) => {
+  const [first, second] = id.split(".");
+  return { id, grouping: second ? first : "", identifier: second ?? first, name, rank };
 };
+const ranks = (list) => ({ rank: (id, sub) => R.skillRank(list, id, sub) });
+
+const skills = [
+  skill("acrobatics", 15),
+  skill("craft", 0),
+  skill("craft.crf1", 4),
+  skill("craft.crf2", 9),
+  skill("knowledge", 0),
+  skill("knowledge.arcana", 3),
+  skill("knowledge.psionics", 11),
+  skill("perception", 0),
+];
 
 test("skill rank: own rank, highest subskill, highest Knowledge, missing is 0", () => {
-  assert.equal(R.skillRank(skills, "acr"), 15);
-  assert.equal(R.skillRank(skills, "crf"), 9);
-  assert.equal(R.skillRank(skills, R.KNOWLEDGE), 11);
-  assert.equal(R.skillRank(skills, "upd"), 0);
-  assert.equal(R.skillRank(null, "acr"), 0);
+  assert.equal(R.skillRank(skills, "acrobatics"), 15);
+  assert.equal(R.skillRank(skills, "craft"), 9);
+  assert.equal(R.skillRank(skills, "knowledge"), 11);
+  assert.equal(R.skillRank(skills, "knowledge.arcana"), 3);
+  assert.equal(R.skillRank(skills, "useMagicDevice"), 0);
+  assert.equal(R.skillRank(null, "acrobatics"), 0);
 });
 
 test("unmet: each failed rule once; all met is empty", () => {
-  const p = R.normalize({ bab: 6, hd: 5, skills: [{ skill: "acr", ranks: 15 }, { skill: "crf", ranks: 10 }] });
-  assert.deepEqual(R.unmet(p, { bab: 4, hd: 5, skills }), [
+  const p = R.normalize({ bab: 6, hd: 5, skills: [{ skill: "acrobatics", ranks: 15 }, { skill: "craft", ranks: 10 }] });
+  assert.deepEqual(R.unmet(p, { bab: 4, hd: 5, ...ranks(skills) }), [
     { kind: "bab", need: 6, have: 4 },
-    { kind: "skill", skill: "crf", sub: null, need: 10, have: 9 },
+    { kind: "skill", skill: "craft", sub: null, need: 10, have: 9 },
   ]);
-  assert.equal(R.meets(p, { bab: 6, hd: 7, skills: { ...skills, crf: { rank: 10 } } }), true);
+  assert.equal(R.meets(p, { bab: 6, hd: 7, ...ranks([...skills, skill("craft.bows", 10)]) }), true);
   assert.equal(R.meets(R.normalize({}), {}), true);
 });
 
 test("Signature Skill tiers: 5 / 10 / 15 / 20 against 12 ranks", () => {
-  const tiers = [5, 10, 15, 20].map((n) => R.normalize({ skills: [{ skill: "acr", ranks: n }] }));
-  assert.deepEqual(tiers.map((p) => R.meets(p, { skills: { acr: { rank: 12 } } })), [true, true, false, false]);
+  const tiers = [5, 10, 15, 20].map((n) => R.normalize({ skills: [{ skill: "acrobatics", ranks: n }] }));
+  assert.deepEqual(tiers.map((p) => R.meets(p, ranks([skill("acrobatics", 12)]))), [true, true, false, false]);
 });
 
 test("describe", () => {
-  const p = R.normalize({ bab: 6, hd: 5, skills: [{ skill: "acr", ranks: 15 }, { skill: R.KNOWLEDGE, ranks: 5 }] });
-  const label = (k) => ({ acr: "Acrobatics", knowledge: "Knowledge (any)" })[k] ?? k;
+  const p = R.normalize({ bab: 6, hd: 5, skills: [{ skill: "acrobatics", ranks: 15 }, { skill: "knowledge", ranks: 5 }] });
+  const label = (k) => ({ acrobatics: "Acrobatics", knowledge: "Knowledge (any)" })[k] ?? k;
   assert.equal(R.describe(p, label), "BAB +6 · 5 HD · Acrobatics 15 · Knowledge (any) 5");
   assert.equal(R.describe(R.normalize({})), "");
 });
 
 // ─── Named subskills ───────────────────────────────────────────────────────────
 
-const named = {
-  crf: { rank: 0, subSkills: { alchemy: { name: "Alchemy", rank: 7 }, crf1: { name: "Bows", rank: 12 } } },
-  prf: { rank: 0, subSkills: { stringInstruments: { name: "String Instruments", rank: 5 } } },
-  art: { rank: 0, subSkills: {} },
-};
+const named = [
+  skill("craft", 0),
+  skill("craft.alchemy", 7, "Alchemy"),
+  skill("craft.crf1", 12, "Bows"),
+  skill("perform.stringInstruments", 5, "String Instruments"),
+  skill("artistry", 0),
+];
 
-test("normalize: sub kept trimmed, blank sub is null, Knowledge drops it", () => {
+test("normalize: sub kept trimmed, blank sub is null, Knowledge keeps it too", () => {
   const p = R.normalize({
     skills: [
-      { skill: "crf", sub: " Alchemy ", ranks: 5 },
-      { skill: "prf", sub: "", ranks: 2 },
-      { skill: R.KNOWLEDGE, sub: "x", ranks: 3 },
+      { skill: "craft", sub: " Alchemy ", ranks: 5 },
+      { skill: "perform", sub: "", ranks: 2 },
+      { skill: "knowledge", sub: "x", ranks: 3 },
     ],
   });
-  assert.deepEqual(p.skills.map((s) => s.sub), ["Alchemy", null, null]);
+  assert.deepEqual(p.skills.map((s) => s.sub), ["Alchemy", null, "x"]);
 });
 
-test("findSubskill: by key, by name, ignoring case and spacing", () => {
-  assert.equal(R.findSubskill(named.crf.subSkills, "alchemy"), "alchemy");
-  assert.equal(R.findSubskill(named.crf.subSkills, "Bows"), "crf1");
-  assert.equal(R.findSubskill(named.prf.subSkills, "string instruments"), "stringInstruments");
-  assert.equal(R.findSubskill(named.crf.subSkills, "Weapons"), null);
-  assert.equal(R.findSubskill(null, "Bows"), null);
-});
-
-test("skill rank with a subskill: that one's rank, 0 when missing; without, the highest", () => {
-  assert.equal(R.skillRank(named, "crf", "Alchemy"), 7);
-  assert.equal(R.skillRank(named, "crf", "bows"), 12);
-  assert.equal(R.skillRank(named, "crf", "Weapons"), 0);
-  assert.equal(R.skillRank(named, "art", "Painting"), 0);
-  assert.equal(R.skillRank(named, "crf"), 12);
-});
-
-test("skill rank: a custom finder wins (astora-mod catalog resolution)", () => {
-  const find = (_fam, sub, subs) => (sub === "Brewing" ? "alchemy" : R.findSubskill(subs, sub));
-  assert.equal(R.skillRank(named, "crf", "Brewing", find), 7);
+test("skill rank with a subskill: by identifier or name, 0 when missing; without, the highest", () => {
+  assert.equal(R.skillRank(named, "craft", "alchemy"), 7);
+  assert.equal(R.skillRank(named, "craft", "bows"), 12);
+  assert.equal(R.skillRank(named, "perform", "string instruments"), 5);
+  assert.equal(R.skillRank(named, "craft", "Weapons"), 0);
+  assert.equal(R.skillRank(named, "artistry", "Painting"), 0);
+  assert.equal(R.skillRank(named, "craft"), 12);
 });
 
 test("unmet: a named subskill is judged on its own rank, not the family's best", () => {
-  const p = R.normalize({ skills: [{ skill: "crf", sub: "Alchemy", ranks: 10 }] });
-  assert.deepEqual(R.unmet(p, { skills: named }), [{ kind: "skill", skill: "crf", sub: "Alchemy", need: 10, have: 7 }]);
+  const p = R.normalize({ skills: [{ skill: "craft", sub: "Alchemy", ranks: 10 }] });
+  assert.deepEqual(R.unmet(p, ranks(named)), [{ kind: "skill", skill: "craft", sub: "Alchemy", need: 10, have: 7 }]);
 });
 
 // ─── Features ──────────────────────────────────────────────────────────────────
@@ -170,23 +170,23 @@ test("featuresAny: one held is enough; none held is one row naming all", () => {
 });
 
 test("skillsAny: one row met is enough; none met is one row with every option", () => {
-  const p = R.normalize({ skills: [{ skill: "acr", ranks: 5 }, { skill: "clm", ranks: 5 }], skillsAny: true });
-  assert.equal(R.meets(p, { skills: { acr: { rank: 1 }, clm: { rank: 6 } } }), true);
-  assert.deepEqual(R.unmet(p, { skills: { acr: { rank: 1 } } }), [
+  const p = R.normalize({ skills: [{ skill: "acrobatics", ranks: 5 }, { skill: "climb", ranks: 5 }], skillsAny: true });
+  assert.equal(R.meets(p, ranks([skill("acrobatics", 1), skill("climb", 6)])), true);
+  assert.deepEqual(R.unmet(p, ranks([skill("acrobatics", 1)])), [
     {
       kind: "skillAny",
       options: [
-        { skill: "acr", sub: null, need: 5, have: 1 },
-        { skill: "clm", sub: null, need: 5, have: 0 },
+        { skill: "acrobatics", sub: null, need: 5, have: 1 },
+        { skill: "climb", sub: null, need: 5, have: 0 },
       ],
     },
   ]);
 });
 
 test("any-of with a single member acts as required", () => {
-  const p = R.normalize({ features: [DODGE], featuresAny: true, skills: [{ skill: "acr", ranks: 5 }], skillsAny: true });
+  const p = R.normalize({ features: [DODGE], featuresAny: true, skills: [{ skill: "acrobatics", ranks: 5 }], skillsAny: true });
   assert.deepEqual(R.unmet(p, {}), [
-    { kind: "skill", skill: "acr", sub: null, need: 5, have: 0 },
+    { kind: "skill", skill: "acrobatics", sub: null, need: 5, have: 0 },
     { kind: "feature", name: "Dodge" },
   ]);
 });
@@ -198,12 +198,12 @@ test("any-of lists don't loosen BAB or HD", () => {
 });
 
 test("describe: subskills, features, and the or joiner", () => {
-  const label = (k, sub) => ({ crf: "Craft", acr: "Acrobatics", clm: "Climb" })[k] + (sub ? ` (${sub})` : "");
-  const all = R.normalize({ skills: [{ skill: "crf", sub: "Alchemy", ranks: 5 }], features: [DODGE, MOBILITY] });
+  const label = (k, sub) => ({ craft: "Craft", acrobatics: "Acrobatics", climb: "Climb" })[k] + (sub ? ` (${sub})` : "");
+  const all = R.normalize({ skills: [{ skill: "craft", sub: "Alchemy", ranks: 5 }], features: [DODGE, MOBILITY] });
   assert.equal(R.describe(all, label), "Craft (Alchemy) 5 · Dodge · Mobility");
   const any = R.normalize({
     hd: 3,
-    skills: [{ skill: "acr", ranks: 5 }, { skill: "clm", ranks: 5 }],
+    skills: [{ skill: "acrobatics", ranks: 5 }, { skill: "climb", ranks: 5 }],
     skillsAny: true,
     features: [DODGE, MOBILITY],
     featuresAny: true,

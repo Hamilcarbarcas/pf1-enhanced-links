@@ -2,8 +2,30 @@
 
 ## Unreleased
 
+**Needs Foundry v14 and PF1 v12.** Data from v13 is converted the first time a GM opens the
+world. Convert compendiums with `pf1EnhancedLinks.convertPacks()`; the README has the steps.
+**Back up the world first.**
+
+### Changed for Foundry v14 and PF1 v12
+- **The Class Features tab is gone.** PF1's own Supplements rows can now have a level, so the
+  rows live there, with their new names, flags, scripts, and prerequisites. "Replaces class
+  features" is at the top of the Supplements tab.
+- New names, flags, scripts, and prerequisites now also work on a **class's** own leveled
+  rows.
+- PF1's level-up window lists the features a level grants, without those an archetype
+  replaces or whose prerequisites are not met.
+- **A feature that grants a spellbook makes one of its own**, and it goes with the feature.
+  The limit of three books is gone.
+- **Prestige class levels and Level Offset are worked out, not written** into the book's
+  formulas. The caster level tooltip names the feature. Disabling the feature now stops the
+  advancement.
+- Removing a Supplements row also removes its scripts, new name, and flags.
+- With no GM connected, linked items are added on the client of the player who made the
+  change.
+- **Psionic manifesting** does nothing until PF1 Psionics supports PF1 v12. Settings are kept.
+
 ### Added
-- **Flags on links**: a row on the Class Features, Spell Supplements, or Supplements tab can
+- **Flags on links**: a row on the Spell Supplements or Supplements tab can
   set boolean and dictionary item flags on the item it adds.
 - **Per pick** on a selection of a Both item: its picks come again each time the item
   itself is picked, so a repeatable option that grants a pick of its own gives one
@@ -100,8 +122,8 @@
 - **Require castable level** on Spell Supplements (Class Spellcasting mode only,
   **on by default**): a spell is also held back until the destination spellbook can
   actually cast that spell level, so one feature can serve a full and a partial
-  caster. The partial caster receives each spell at whichever comes later — the
-  entry's level gate or its own casting progression — and never receives spells of a
+  caster. The partial caster receives each spell at whichever comes later, the
+  entry's level gate or its own casting progression, and never receives spells of a
   level its progression doesn't reach. The check reads the book's caster type and
   progression only, deliberately not the casting ability score, so ability damage
   can't make granted spells flicker. Because the default is on, existing
@@ -110,7 +132,7 @@
   exclusion checklist), matching the system's own link sections: click the book to
   open the linked item's sheet. Hidden on broken links, which have nothing to open.
 - **Spell-like pools**: a Pool column (A/B/C) in Spell-like Abilities mode. Spells
-  in the same pool share one Times/day count on the actor ("1/day — enlarge person
+  in the same pool share one Times/day count on the actor ("1/day: enlarge person
   or reduce person"); using one spends it for all. Pools are scoped to their item.
   On the actor sheet, pooled spells carry a link icon whose tooltip lists the pool.
 - **Granted-by icon** on the actor sheet: every spell granted through Spell

@@ -1,9 +1,10 @@
-/* PF1 Enhanced Links – starting level and HP on class supplements (DESIGN.md § Feature 12)
+/* PF1 Enhanced Links: starting level and HP on class supplements (DESIGN.md § Feature 12)
  *
  * A Supplements row that links a class can carry a level and an HP formula; the
  * class that row adds arrives at that level, with that HP, instead of the source's
  * own. Use case: racial Hit Dice, where a race supplies its racial class at the
- * number of HD the race has.
+ * number of HD the race has. This is not the row's own level, which is the class level
+ * at which PF1 grants the row.
  *
  * The level goes into the creation data, so PF1's own create handling grants the
  * class's associations up to it (`_onLevelChange(0, level)`), as for any class
@@ -17,15 +18,16 @@
 
 import { MODULE_ID } from "./enhanced-links.mjs";
 import { uniform } from "./dedupe.mjs";
+import { plainRows } from "./links.mjs";
+import { rowControl } from "./row-controls.mjs";
 
 const LEVELS = "supplementLevels";
-const CORE_SUPPLEMENTS_TAB = "supplements";
 const LOG = "PF1 Enhanced Links |";
 /** Prefilled on a row with no entry yet: the hit die's average per level (4.5 on a d8). */
 const DEFAULT_HP = "@level * (@hd + 1) / 2";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
-const t = (key, data) => (data ? game.i18n.format(key, data) : game.i18n.localize(key));
+const t = (key, data) => _loc(key, data);
 
 function stored(item) {
   const list = item?.getFlag?.(MODULE_ID, LEVELS);
@@ -89,10 +91,10 @@ export function classSetup(data, parents, uuid) {
   return Object.keys(out).length ? out : null;
 }
 
-/** Items on the actor whose Supplements rows link this source. */
+/** Items on the actor whose plain Supplements rows link this source. */
 export function linkingParents(actor, source) {
   const key = uniform(source);
-  return actor.items.filter((p) => (p.system?.links?.supplements ?? []).some((s) => uniform(s.uuid) === key));
+  return actor.items.filter((p) => plainRows(p).some((s) => uniform(s.uuid) === key));
 }
 
 /** Whether a link row points at a class. Compendium index entries carry `type`. */
@@ -120,45 +122,28 @@ Hooks.on("preCreateItem", (doc, _data, options, userId) => {
 
 // ─── Row control ────────────────────────────────────────────────────────────────
 
-/** A level button on every class row of the system's Supplements tab, leftmost of our controls. */
-export function decorateLevelRows(panel, { item, editable }) {
-  for (const row of panel.querySelectorAll("tr.links-item[data-uuid]")) {
-    const uuid = row.dataset.uuid;
-    const cell = row.querySelector("td.item-name");
-    if (!uuid || !cell) continue;
-    cell.querySelector(".el-level")?.remove();
+/** A class row's level button, or null on any other row. */
+export function classLevelControl({ item, uuid, name, editable }) {
+  const entry = entryOf(item, uuid);
+  if (!entry && (!editable || !isClassLink(uuid))) return null;
 
-    const entry = entryOf(item, uuid);
-    if (!entry && (!editable || !isClassLink(uuid))) continue;
-
-    const btn = document.createElement("a");
-    btn.className = `el-level${entry ? " active" : ""}`;
-    const parts = [];
-    if (entry?.level) parts.push(esc(t("PF1EL.SupplementLevel.SetLevel", { level: entry.level })));
-    if (entry?.hp) parts.push(esc(t("PF1EL.SupplementLevel.SetHp", { hp: entry.hp })));
-    btn.dataset.tooltip = parts.length ? parts.join("<br>") : esc(t("PF1EL.SupplementLevel.Add"));
-    btn.innerHTML = `<i class="fa-solid fa-layer-group" inert></i>${
+  const parts = [];
+  if (entry?.level) parts.push(esc(t("PF1EL.SupplementLevel.SetLevel", { level: entry.level })));
+  if (entry?.hp) parts.push(esc(t("PF1EL.SupplementLevel.SetHp", { hp: entry.hp })));
+  return rowControl({
+    cls: "el-level",
+    active: !!entry,
+    tooltip: parts.length ? parts.join("<br>") : esc(t("PF1EL.SupplementLevel.Add")),
+    html: `<i class="fa-solid fa-layer-group" inert></i>${
       entry?.level ? `<span class="el-level-value">${entry.level}</span>` : ""
-    }`;
-    const before =
-      cell.querySelector(".el-prereq") ??
-      cell.querySelector(".el-rename") ??
-      cell.querySelector(".el-flags") ??
-      cell.querySelector(".el-scripts") ??
-      cell.querySelector("a.source-item");
-    if (before) cell.insertBefore(btn, before);
-    else cell.append(btn);
-
-    btn.addEventListener("click", async (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (!editable) return;
-      const name = cell.querySelector(".name")?.textContent?.trim() ?? "";
-      const next = await promptEntry(entryOf(item, uuid), name);
-      if (next === null) return;
-      await setEntry(item, uuid, next);
-    });
-  }
+    }`,
+    onClick: editable
+      ? async () => {
+          const next = await promptEntry(entryOf(item, uuid), name);
+          if (next !== null) await setEntry(item, uuid, next);
+        }
+      : null,
+  });
 }
 
 /** The edited { level, hp } (empty to clear), or null when cancelled. */
@@ -186,11 +171,3 @@ async function promptEntry(current, name) {
   const level = Math.floor(Number(value.level));
   return { level: Number.isFinite(level) && level > 0 ? level : 0, hp: String(value.hp ?? "").trim() };
 }
-
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (!item) return;
-  const el = html?.[0] ?? html;
-  const panel = el.querySelector(`section.links-body .tab[data-group="links"][data-tab="${CORE_SUPPLEMENTS_TAB}"]`);
-  if (panel) decorateLevelRows(panel, { item, editable: app.isEditable });
-});

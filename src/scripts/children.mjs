@@ -3,23 +3,24 @@
  * A child is an item another item on the actor brought: a Selections pick, a system
  * Supplement, an engine grant, a class's level association, or a hand-made child link.
  *
- *   • Cost: a child that is a general feat adds 1 to the actor's feat maximum, named
+ *   - Cost: a child that is a general feat adds 1 to the actor's feat maximum, named
  *     after its parent, so it never uses up a feat. Replaces the picks-only rule of
  *     § Bonus feats.
- *   • Nesting: on the Features, Inventory and Combat tabs, a child listed in the same
+ *   - Nesting: on the Features, Inventory and Combat tabs, a child listed in the same
  *     section as its parent is moved under the parent and indented. A granting feature's Nest under adds a
  *     display-only host for it and its picks (Rage Power (lvl 2) under Rage Powers).
- *   • Collapsing: a caret on a parent's first child row hides its children behind
+ *   - Collapsing: a caret on a parent's first child row hides its children behind
  *     one short row. Saved per user (user flag, parent item uuids).
  *
  * Parents are read from four places, first match wins:
  *   1. the parent's `system.links.children` (system Supplements, engine grants, picks)
  *   2. the parent's `granted` ledger (engine grants, shared ones included)
  *   3. the child's `claims` (de-duplicated Supplements, Feature 5)
- *   4. a class's `flags.pf1.links.classAssociations` (PF1's level-up grants)
+ *   4. `flags.pf1.links.classAssociations` of a class or feature (PF1's leveled grants)
  */
 
 import { MODULE_ID } from "./enhanced-links.mjs";
+import { registerSheetSection } from "../common/sheet/inject.mjs";
 import { CLAIMS, childIds, sourceKeys, uniform } from "./dedupe.mjs";
 import { HOME_FLAG, nestUnderOf } from "./selections.mjs";
 
@@ -55,9 +56,7 @@ export function parentMap(actor) {
       if (p) set(c.id, p);
     }
   }
-  for (const cls of actor.itemTypes?.class ?? []) {
-    for (const id of Object.keys(cls.flags?.pf1?.links?.classAssociations ?? {})) set(id, cls);
-  }
+  for (const p of items) for (const id of Object.keys(p.flags?.pf1?.links?.classAssociations ?? {})) set(id, p);
   return parents;
 }
 
@@ -82,7 +81,7 @@ export function childFeatBonuses(actor) {
   const parents = parentMap(actor);
   const byParent = new Map();
   for (const item of actor.itemTypes?.feat ?? []) {
-    if (item.subType !== FEAT || !item.isActive) continue;
+    if (item.system.subType !== FEAT || !item.isActive) continue;
     const parent = parents.get(item.id);
     if (!parent) continue;
     byParent.set(parent, (byParent.get(parent) ?? 0) + 1);
@@ -96,7 +95,7 @@ export function childFeatBonuses(actor) {
     .filter(({ count }) => count > 0);
 }
 
-Hooks.on("pf1AddDefaultChanges", (actor, changes) => {
+Hooks.on("pf1.change.defaults", (actor, changes) => {
   let bonuses;
   try {
     bonuses = childFeatBonuses(actor);
@@ -106,7 +105,12 @@ Hooks.on("pf1AddDefaultChanges", (actor, changes) => {
   }
   for (const { parent, count } of bonuses) {
     changes.push(
-      new pf1.components.ItemChange({ formula: String(count), target: "bonusFeats", type: "untyped", flavor: parent.name })
+      new pf1.models.components.MetaChange({
+        formula: String(count),
+        target: "bonusFeats",
+        type: "untyped",
+        flavor: parent.name,
+      })
     );
   }
 });
@@ -343,41 +347,32 @@ function nestList(list, parents, nests, actor, collapsed) {
 
 // ─── "Granted by" on the child's own sheet ──────────────────────────────────────
 
-const escape = (s) => foundry.utils.escapeHTML?.(String(s ?? "")) ?? String(s ?? "");
+const escape = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
 // Drawn on every render, never written, so it can't go stale or survive the parent.
-Hooks.on("renderItemSheet", (app, html) => {
-  const item = app.item ?? app.document;
-  if (!item?.actor) return;
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  const header = root?.querySelector("header.sheet-header");
-  if (!header || header.querySelector(".pf1el-granted-by")) return;
-  let parent;
-  try {
-    parent = parentOf(item);
-  } catch (err) {
-    console.error("PF1 Enhanced Links | finding the parent of", item.name, "failed", err);
-    return;
-  }
-  if (!parent) return;
-
-  const entry = document.createElement("li");
-  entry.className = "pf1el-granted-by";
-  entry.innerHTML =
-    `${escape(game.i18n.localize("PF1EL.Children.GrantedBy"))}: ` +
-    `<a class="pf1el-granted-by-link" data-tooltip="PF1EL.Children.OpenParent">${escape(parent.name)}</a>`;
-  entry.querySelector("a").addEventListener("click", (event) => {
-    event.preventDefault();
-    parent.sheet?.render(true);
-  });
-
-  let summary = header.querySelector("ul.summary");
-  if (!summary) {
-    summary = document.createElement("ul");
-    summary.className = "summary pf1el-summary";
-    (header.querySelector(".header-details") ?? header).append(summary);
-  }
-  summary.append(entry);
+registerSheetSection({
+  id: `${MODULE_ID}.granted-by`,
+  host: "item",
+  part: "header",
+  // A race's header has no summary list.
+  anchor: ":is(ul.summary, .header-details:not(:has(ul.summary)))",
+  position: "beforeend",
+  required: true,
+  when: (app) => !!app.item?.actor && !!parentOf(app.item),
+  render: (app) => {
+    const entry = document.createElement("li");
+    entry.className = "pf1el-granted-by";
+    entry.innerHTML =
+      `${escape(_loc("PF1EL.Children.GrantedBy"))}: ` +
+      `<a class="pf1el-granted-by-link" data-tooltip="PF1EL.Children.OpenParent">${escape(parentOf(app.item).name)}</a>`;
+    return entry;
+  },
+  activate: (app, entry) => {
+    entry.querySelector("a").addEventListener("click", (event) => {
+      event.preventDefault();
+      parentOf(app.item)?.sheet?.render({ force: true });
+    });
+  },
 });
 
 // ─── Little Helper's section count ──────────────────────────────────────────────
@@ -400,18 +395,19 @@ function discountChildren(lists) {
     const total = Number(match[2]);
     box.textContent = `${match[1]}${Math.max(0, total - children)}`;
     box.dataset[COUNTED_FLAG] = "1";
-    box.dataset.tooltip = game.i18n.format("PF1EL.Children.CountWithSubItems", { count: total });
+    box.dataset.tooltip = _loc("PF1EL.Children.CountWithSubItems", { count: total });
   }
 }
 
-Hooks.on("renderActorSheet", (app, html) => {
+Hooks.on("renderActorSheetPF", (app, element, context, options) => {
   const actor = app.actor;
   if (!actor?.items?.size) return;
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  const lists = root?.querySelectorAll(NESTED_LISTS);
-  if (!lists?.length) return;
+  // Only the parts this render drew: the others are still nested.
+  const drawn = (list) => options.parts?.includes(list.closest("[data-application-part]")?.dataset.applicationPart);
+  const lists = [...app.element.querySelectorAll(NESTED_LISTS)].filter(drawn);
+  if (!lists.length) return;
   try {
-    applyNesting(actor, [...lists]);
+    applyNesting(actor, lists);
   } catch (err) {
     console.error("PF1 Enhanced Links | nesting child items failed on", actor.name, err);
     return;

@@ -1,6 +1,6 @@
-/* PF1 Enhanced Links — shared duplicate matching and reference counting
+/* PF1 Enhanced Links: shared duplicate matching and reference counting
  *
- * Used by system Supplements (supplements.mjs) and Class Features grants
+ * Used by plain supplement rows (supplements.mjs) and the engine's grants
  * (engine.mjs). Both skip creating an item the actor already has and share the
  * existing one instead. See DESIGN.md § Feature 5.
  *
@@ -11,6 +11,7 @@
  */
 
 import { MODULE_ID } from "./enhanced-links.mjs";
+import { supplementRows } from "./links.mjs";
 
 const SETTING = "dedupeSupplements";
 export const CLAIMS = "claims";
@@ -38,13 +39,19 @@ export const uniform = (u) => (u ? pf1?.utils?.internal?.uniformUuid?.(u) ?? u :
  * never trip the warning).
  */
 export function dedupable(type) {
-  const cls = CONFIG.Item.documentClasses[type];
-  return !!cls && !cls.isPhysical && type !== "spell";
+  const model = CONFIG.Item.dataModels[type];
+  return !!model && !model.isPhysical && !NEVER_SHARED.has(type);
 }
+
+const NEVER_SHARED = new Set(["spell", "skill", "spellcasting"]);
+const UNTAGGED = new Set(["race", "spell", "skill", "spellcasting"]);
+
+/** Whether a type carries an identifier (`system.tag`), derived from the name when empty. */
+export const hasTag = (type) => type in CONFIG.Item.dataModels && !UNTAGGED.has(type);
 
 /** The tag the system will give this data (system.tag, else derived from the name). */
 function dataTag(data) {
-  if (!CONFIG.Item.documentClasses[data.type]?.system?.hasIdentifier) return null;
+  if (!hasTag(data.type)) return null;
   return data.system?.tag || pf1.utils.createTag(data.name ?? "");
 }
 
@@ -85,7 +92,7 @@ export function findExisting(actor, data) {
     actor.items.find((it) => {
       if (!dedupable(it.type)) return false;
       // An item never stands in for its own supplement.
-      if ((it.system?.links?.supplements ?? []).some((s) => srcs.has(uniform(s.uuid)))) return false;
+      if (supplementRows(it).some((s) => srcs.has(uniform(s.uuid)))) return false;
       if (sourceKeys(it).some((s) => srcs.has(s))) return true;
       // A class feature and a feat can share a name, and so a tag.
       return !!tag && it.type === data.type && (it.system?.subType ?? null) === subType && it.system?.tag === tag;

@@ -3,8 +3,8 @@
 
 import { MODULE_ID } from "./enhanced-links.mjs";
 import { reconcileForced } from "./engine.mjs";
-import { HOME_FLAG, PICKS_FLAG, PICK_CLASS_FLAG, isDormant, setDormant, slotsOf } from "./selections.mjs";
-import { RESERVED_IDS } from "./reserved.mjs";
+import { HOME_FLAG, PICKS_FLAG, PICK_CLASS_FLAG, isUninstalling, setDormant, slotsOf } from "./selections.mjs";
+import { RESERVED_IDS, reservedUpdate } from "./reserved.mjs";
 
 const LOG = "PF1 Enhanced Links |";
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -12,8 +12,6 @@ const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applicat
 // Where a feature taken out of the module's category waits. The system's own subtype,
 // so it is listed whether or not this module is on.
 const PARKED = "misc";
-// Actions the engine adds to items. Without the module they would be dead buttons.
-const RESERVED = RESERVED_IDS;
 
 const flag = (key) => `flags.${MODULE_ID}.${key}`;
 const homeOf = (item) => item.flags?.[MODULE_ID]?.[HOME_FLAG];
@@ -31,8 +29,8 @@ const isMoved = (item) => {
 };
 /** Taken out of that category by this menu, and still where it was put. */
 const isParked = (item) => homeOf(item)?.parked === true && item.system?.subType === PARKED;
-const hasReserved = (item) => [...RESERVED].some((id) => item.actions?.has(id));
-const withoutReserved = (item) => (item._source.system?.actions ?? []).filter((a) => !RESERVED.has(a._id));
+/** The update that drops the actions the engine added. Without the module they would be dead buttons. */
+const withoutReserved = (item) => Object.assign({}, ...[...RESERVED_IDS].map((id) => reservedUpdate(item, id, false)));
 
 /** Every actor that can hold something of ours: world actors, and unlinked tokens with items of their own. */
 function* actors() {
@@ -77,7 +75,9 @@ async function eachActor(work) {
 }
 
 async function stripActions(actor) {
-  const updates = actor.items.filter(hasReserved).map((item) => ({ _id: item.id, "system.actions": withoutReserved(item) }));
+  const updates = actor.items
+    .map((item) => ({ _id: item.id, ...withoutReserved(item) }))
+    .filter((update) => Object.keys(update).length > 1);
   if (updates.length) await actor.updateEmbeddedDocuments("Item", updates);
 }
 
@@ -85,7 +85,7 @@ async function stripActions(actor) {
 async function undoPicks(actor) {
   const cleared = actor.items
     .filter((item) => storedPicks(item) > 0)
-    .map((item) => ({ _id: item.id, [flag(`-=${PICKS_FLAG}`)]: null, [flag(`-=${PICK_CLASS_FLAG}`)]: null }));
+    .map((item) => ({ _id: item.id, [flag(PICKS_FLAG)]: _del, [flag(PICK_CLASS_FLAG)]: _del }));
   if (cleared.length) {
     await actor.updateEmbeddedDocuments("Item", cleared);
     await reconcileForced(actor);
@@ -97,12 +97,11 @@ async function undoPicks(actor) {
 async function park(actor) {
   const updates = [];
   for (const item of actor.items) {
-    const update = {};
+    const update = withoutReserved(item);
     if (isMoved(item)) {
       update["system.subType"] = PARKED;
       update[flag(`${HOME_FLAG}.parked`)] = true;
     }
-    if (hasReserved(item)) update["system.actions"] = withoutReserved(item);
     if (Object.keys(update).length) updates.push({ _id: item.id, ...update });
   }
   if (updates.length) await actor.updateEmbeddedDocuments("Item", updates);
@@ -113,7 +112,7 @@ async function unpark(actor) {
   const updates = [];
   for (const item of actor.items) {
     if (!isParked(item)) continue;
-    const update = { _id: item.id, [flag(`${HOME_FLAG}.-=parked`)]: null };
+    const update = { _id: item.id, [flag(`${HOME_FLAG}.parked`)]: _del };
     // Left in Misc if the category it came from is no longer a subtype.
     if (pf1.config.featTypes?.[homeOf(item).to]) update["system.subType"] = homeOf(item).to;
     updates.push(update);
@@ -123,9 +122,9 @@ async function unpark(actor) {
 
 /** Ask before acting. Resolves true only on an explicit yes. */
 async function confirmed(key, data) {
-  const text = foundry.utils.escapeHTML(game.i18n.format(key, data));
+  const text = foundry.utils.escapeHTML(_loc(key, data));
   const answer = await DialogV2.confirm({
-    window: { title: game.i18n.localize("PF1EL.Uninstall.Title") },
+    window: { title: _loc("PF1EL.Uninstall.Title") },
     content: `<p>${text}</p>`,
     modal: true,
     rejectClose: false,
@@ -155,10 +154,10 @@ class UninstallPrep extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const found = survey();
     return {
-      dormant: isDormant(),
-      found: game.i18n.format("PF1EL.Uninstall.Found", found),
+      dormant: isUninstalling(),
+      found: _loc("PF1EL.Uninstall.Found", found),
       // Something to undo: the module is paused, or features are still parked.
-      canRestore: isDormant() || found.parked > 0,
+      canRestore: isUninstalling() || found.parked > 0,
       working: this.#working,
     };
   }
@@ -177,8 +176,8 @@ class UninstallPrep extends HandlebarsApplicationMixin(ApplicationV2) {
     } finally {
       this.#working = false;
     }
-    if (failed) ui.notifications.warn(game.i18n.localize("PF1EL.Uninstall.Failed"));
-    else ui.notifications.info(game.i18n.format(doneKey, data));
+    if (failed) ui.notifications.warn(_loc("PF1EL.Uninstall.Failed"));
+    else ui.notifications.info(_loc(doneKey, data));
     if (this.rendered) this.render();
   }
 
@@ -242,5 +241,5 @@ Hooks.once("init", () => {
 
 // A paused module looks broken unless someone says why.
 Hooks.once("ready", () => {
-  if (game.user.isGM && isDormant()) ui.notifications.warn(game.i18n.localize("PF1EL.Uninstall.Notice"));
+  if (game.user.isGM && isUninstalling()) ui.notifications.warn(_loc("PF1EL.Uninstall.Notice"));
 });

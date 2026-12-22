@@ -1,8 +1,8 @@
 /* PF1 Enhanced Links: flags on link
  *
  * A link row can carry boolean and dictionary item flags; the item that row creates
- * gets them added to its own `system.flags`. Class Features, Spell Supplements, and
- * the system's Supplements tab, like a rename. See DESIGN.md § Feature 13.
+ * gets them added to its own `system.flags`. Supplements and Spell Supplements tabs,
+ * like a rename. See DESIGN.md § Feature 13.
  *
  * Storage, on the parent:
  *   flags[MODULE_ID].linkFlags = [{ tab, uuid, boolean: [name], dictionary: [[name, value]] }]
@@ -11,12 +11,11 @@
  */
 
 import { MODULE_ID } from "./enhanced-links.mjs";
-import { SCRIPT_TAB } from "./create-scripts.mjs";
+import { rowControl } from "./row-controls.mjs";
 
 const LINK_FLAGS = "linkFlags";
-const CORE_SUPPLEMENTS_TAB = "supplements";
 
-const t = (key, data) => (data ? game.i18n.format(key, data) : game.i18n.localize(key));
+const t = (key, data) => _loc(key, data);
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
 /** A flag name as PF1's own add/set methods clean it: no dots, no leading dashes. */
@@ -79,10 +78,13 @@ export async function deleteLinkFlagsFor(item, tab, uuid) {
 /**
  * The flat update keys a row's flags write. Added to the item's own flags; a
  * dictionary name the item already has takes the row's value.
+ *
+ * @param {object} flags - From `linkFlagsFor`.
+ * @param {Iterable<string>} current - The item's boolean flags; that list is written whole.
  */
-export function linkFlagFields(flags) {
+export function linkFlagFields(flags, current) {
   const out = {};
-  for (const name of flags.boolean) out[`system.flags.boolean.${name}`] = true;
+  if (flags.boolean.length) out["system.flags.boolean"] = [...new Set([...(current ?? []), ...flags.boolean])];
   for (const [name, value] of flags.dictionary) out[`system.flags.dictionary.${name}`] = value;
   return out;
 }
@@ -91,10 +93,16 @@ export function linkFlagFields(flags) {
 export function applyLinkFlags(data, parent, tab, uuid) {
   const flags = linkFlagsFor(parent, tab, uuid);
   if (isEmpty(flags)) return false;
-  for (const [path, value] of Object.entries(linkFlagFields(flags))) {
+  for (const [path, value] of Object.entries(linkFlagFields(flags, booleanFlags(data)))) {
     foundry.utils.setProperty(data, path, value);
   }
   return true;
+}
+
+/** Boolean flags in source data: a list, or in data from before v12 an object of names. */
+function booleanFlags(data) {
+  const own = data?.system?.flags?.boolean ?? [];
+  return Symbol.iterator in own ? own : Object.keys(own);
 }
 
 /** One line per flag, for the button's tooltip. */
@@ -104,38 +112,25 @@ function describe(flags) {
 
 // ─── Row control ────────────────────────────────────────────────────────────────
 
-/** A flags button on every row of a links panel, between the rename and the scripts. */
-export function decorateLinkFlagRows(panel, { item, kind, editable }) {
-  for (const row of panel.querySelectorAll("tr.links-item[data-uuid]")) {
-    const uuid = row.dataset.uuid;
-    const cell = row.querySelector("td.item-name");
-    if (!uuid || !cell) continue;
-    cell.querySelector(".el-flags")?.remove();
-
-    const flags = linkFlagsFor(item, kind, uuid);
-    const set = !isEmpty(flags);
-    if (!set && !editable) continue;
-
-    const btn = document.createElement("a");
-    btn.className = `el-flags${set ? " active" : ""}`;
-    btn.dataset.tooltip = set
+/** A row's flags button, or null when there is nothing to show. */
+export function linkFlagControl({ item, kind, uuid, name, editable }) {
+  const flags = linkFlagsFor(item, kind, uuid);
+  const set = !isEmpty(flags);
+  if (!set && !editable) return null;
+  return rowControl({
+    cls: "el-flags",
+    active: set,
+    tooltip: set
       ? [esc(t("PF1EL.LinkFlags.Set")), ...describe(flags).map(esc)].join("<br>")
-      : esc(t("PF1EL.LinkFlags.Add"));
-    btn.innerHTML = `<i class="fa-solid fa-flag" inert></i>`;
-    const before = cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
-    if (before) cell.insertBefore(btn, before);
-    else cell.append(btn);
-
-    btn.addEventListener("click", async (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (!editable) return;
-      const source = cell.querySelector(".name")?.textContent?.trim() ?? "";
-      const next = await promptFlags(linkFlagsFor(item, kind, uuid), source);
-      if (next === null) return;
-      await setLinkFlags(item, kind, uuid, next);
-    });
-  }
+      : esc(t("PF1EL.LinkFlags.Add")),
+    html: `<i class="fa-solid fa-flag" inert></i>`,
+    onClick: editable
+      ? async () => {
+          const next = await promptFlags(linkFlagsFor(item, kind, uuid), name);
+          if (next !== null) await setLinkFlags(item, kind, uuid, next);
+        }
+      : null,
+  });
 }
 
 const boolRow = (name = "") => `<div class="el-flags-row el-flags-bool">
@@ -212,13 +207,3 @@ async function promptFlags(current, source) {
   });
   return result && typeof result === "object" ? result : null;
 }
-
-// ─── System Supplements tab ─────────────────────────────────────────────────────
-
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (!item) return;
-  const el = html?.[0] ?? html;
-  const panel = el.querySelector(`section.links-body .tab[data-group="links"][data-tab="${CORE_SUPPLEMENTS_TAB}"]`);
-  if (panel) decorateLinkFlagRows(panel, { item, kind: SCRIPT_TAB.supplements, editable: app.isEditable });
-});

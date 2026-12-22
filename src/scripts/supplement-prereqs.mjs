@@ -1,4 +1,4 @@
-/* PF1 Enhanced Links – prerequisites on the system's Supplements (DESIGN.md § Feature 9)
+/* PF1 Enhanced Links: prerequisites on the system's Supplements (DESIGN.md § Feature 9)
  *
  * A supplement row can carry prerequisites (BAB, Hit Dice, skill and subskill ranks,
  * features held). A gated supplement isn't created by the system when its parent
@@ -9,17 +9,19 @@
  */
 
 import { MODULE_ID } from "./enhanced-links.mjs";
-import { sourceKeys, uniform } from "./dedupe.mjs";
-import { PREREQ_FLAG, KNOWLEDGE, prereqFor, withPrereq, normalize, describe, unmet, findSubskill } from "./prereq-rules.mjs";
+import { hasTag, sourceKeys, uniform } from "./dedupe.mjs";
+import { plainRows, supplementRows } from "./links.mjs";
+import { rowControl } from "./row-controls.mjs";
+import { PREREQ_FLAG, prereqFor, withPrereq, normalize, describe, unmet, skillRank } from "./prereq-rules.mjs";
 
-const CORE_SUPPLEMENTS_TAB = "supplements";
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
-const t = (key, data) => (data ? game.i18n.format(key, data) : game.i18n.localize(key));
+const t = (key, data) => _loc(key, data);
 
-/** Skills that hold subskills when the actor model can't say. */
-const SUBSKILL_FAMILIES = ["art", "crf", "lor", "prf", "pro"];
+/** The grouping whose subskills are picked by name in the skill list itself. */
+const KNOWLEDGE = "knowledge";
 
-const subskillsApi = () => game.astoraMod?.subskills ?? null;
+/** Every skill of the world's skill packs, by full identifier. Empty until PF1 has read them. */
+const skillCache = () => pf1.utils.packs.skills ?? {};
 
 // ─── Reading ────────────────────────────────────────────────────────────────────
 
@@ -43,26 +45,28 @@ function heldOf(actor) {
 /** The values the rules read, off a prepared actor. */
 export function statsOf(actor) {
   const attrs = actor?.system?.attributes ?? {};
-  const api = subskillsApi();
+  const skills = (actor?.itemTypes?.skill ?? []).map(({ name, system }) => ({
+    id: system.fullIdentifier,
+    grouping: system.grouping,
+    identifier: system.identifier,
+    name,
+    rank: system.rank,
+  }));
   return {
     bab: Number(attrs.bab?.total) || 0,
     hd: Number(attrs.hd?.total) || 0,
-    skills: actor?.system?.skills ?? {},
+    // PF1's own lookup last: it maps a skill to its consolidated one.
+    rank: (id, sub) =>
+      skillRank(skills, id, sub) || (sub || actor?.skills?.has(id) ? 0 : Number(actor?.getSkillInfo?.(id)?.rank) || 0),
     held: heldOf(actor),
     key: uniform,
-    // A named subskill: astora-mod's catalog resolution when present, else by key or name.
-    find: (family, sub, subSkills) => {
-      const known = api?.resolve?.(family, sub, actor);
-      return known && subSkills?.[known] ? known : findSubskill(subSkills, sub);
-    },
   };
 }
 
-/** The parent's Supplements rows that carry prerequisites: [{ uuid, prereq }]. */
+/** The parent's Supplements rows that carry prerequisites: [{ uuid, level, prereq }]. */
 export function gatedLinks(parent) {
-  return (parent?.system?.links?.supplements ?? [])
-    .filter((s) => s?.uuid)
-    .map((s) => ({ uuid: s.uuid, prereq: prereqOf(parent, s.uuid) }))
+  return supplementRows(parent)
+    .map((s) => ({ uuid: s.uuid, level: s.level, prereq: prereqOf(parent, s.uuid) }))
     .filter((s) => s.prereq);
 }
 
@@ -73,26 +77,26 @@ export const hasFeatureGates = (item) => gatedLinks(item).some(({ prereq }) => p
 
 /**
  * Whether the system's own supplement creation should skip this source: every item on
- * the actor that links it gates it. A parent linking it ungated still gets it the
- * system's way.
+ * the actor that links it in a plain row gates it. A parent linking it ungated still
+ * gets it the system's way.
  */
 export function heldBack(actor, source) {
   const key = uniform(source);
-  const linking = actor.items.filter((it) => (it.system?.links?.supplements ?? []).some((s) => uniform(s.uuid) === key));
+  const linking = actor.items.filter((it) => plainRows(it).some((s) => uniform(s.uuid) === key));
   return linking.length > 0 && linking.every((p) => !!prereqOf(p, source));
 }
 
-/** Whether a skill key holds subskills. */
-function isFamily(key) {
-  const skills = game.model?.Actor?.character?.skills;
-  const subs = skills?.[key]?.subSkills;
-  return subs !== undefined ? foundry.utils.getType(subs) === "Object" : SUBSKILL_FAMILIES.includes(key);
+/** Whether a skill holds subskills. Knowledge doesn't count: each of its skills is listed. */
+function isFamily(id) {
+  if (id === KNOWLEDGE) return false;
+  const cache = skillCache();
+  return !!cache[id]?.subskills || Object.values(cache).some((s) => s.grouping === id);
 }
 
-export function skillLabel(key, sub = null) {
-  if (key === KNOWLEDGE) return t("PF1EL.Prereq.AnyKnowledge");
-  const label = pf1?.config?.skills?.[key];
-  const base = label ? game.i18n.localize(label) : key;
+export function skillLabel(id, sub = null) {
+  if (id === KNOWLEDGE && !sub) return t("PF1EL.Prereq.AnyKnowledge");
+  const skill = skillCache()[id];
+  const base = skill?.fullName ?? skill?.label ?? id;
   return sub ? `${base} (${sub})` : base;
 }
 
@@ -118,37 +122,45 @@ export function unmetText(actor, prereq) {
 
 // ─── Editor ─────────────────────────────────────────────────────────────────────
 
+/** The skills a row can name: every plain skill and grouping, and each Knowledge skill. */
+function skillChoices() {
+  return Object.entries(skillCache())
+    .filter(([, s]) => !s.grouping || s.grouping === KNOWLEDGE)
+    .map(([id]) => [id, skillLabel(id)])
+    .sort((a, b) => a[1].localeCompare(b[1]));
+}
+
 function skillOptions(selected) {
-  const entries = Object.keys(pf1?.config?.skills ?? {}).map((k) => [k, skillLabel(k)]);
-  entries.push([KNOWLEDGE, skillLabel(KNOWLEDGE)]);
-  // A stored key no config knows (an actor-only skill) stays selectable.
-  if (selected && !entries.some(([k]) => k === selected)) entries.push([selected, selected]);
-  entries.sort((a, b) => a[1].localeCompare(b[1]));
+  const entries = skillChoices();
+  // A stored id no pack knows (an actor-only skill) stays selectable.
+  if (selected && !entries.some(([k]) => k === selected)) entries.push([selected, skillLabel(selected)]);
   return entries
     .map(([k, label]) => `<option value="${esc(k)}"${k === selected ? " selected" : ""}>${esc(label)}</option>`)
     .join("");
 }
 
-/** One datalist per subskill family, filled from astora-mod's catalog when present. */
+/** One datalist per grouping, naming the subskills the skill packs hold. */
 function subskillLists(listId) {
-  const api = subskillsApi();
-  return Object.keys(pf1?.config?.skills ?? {})
-    .filter(isFamily)
-    .map((fam) => {
-      const names = (api?.list?.(fam) ?? []).map((e) => e?.name).filter(Boolean);
-      const opts = names.map((n) => `<option value="${esc(n)}"></option>`).join("");
+  const skills = Object.values(skillCache());
+  return skillChoices()
+    .filter(([id]) => isFamily(id))
+    .map(([fam]) => {
+      const opts = skills
+        .filter((s) => s.grouping === fam)
+        .map((s) => `<option value="${esc(s.label)}"></option>`)
+        .join("");
       return `<datalist id="${listId}-${esc(fam)}">${opts}</datalist>`;
     })
     .join("");
 }
 
 function skillRow(listId, { skill = "", sub = "", ranks = "" } = {}) {
-  const key = skill || Object.keys(pf1?.config?.skills ?? {}).sort((a, b) => skillLabel(a).localeCompare(skillLabel(b)))[0] || "";
+  const key = skill || skillChoices()[0]?.[0] || "";
   const family = isFamily(key);
   return `<div class="el-prereq-skill">
       <select name="skill">${skillOptions(skill)}</select>
       <input type="text" name="sub" value="${esc(sub ?? "")}" list="${listId}-${esc(key)}"
-        placeholder="${esc(t("PF1EL.Prereq.SubAny"))}"${family ? "" : " hidden"}>
+        placeholder="${esc(t("PF1EL.Prereq.SubAny"))}"${family || sub ? "" : " hidden"}>
       <input type="number" name="ranks" min="1" step="1" value="${esc(ranks ?? "")}" placeholder="${esc(t("PF1EL.Prereq.Ranks"))}">
       <a class="el-prereq-remove" data-tooltip="PF1EL.Prereq.RemoveSkill"><i class="fa-solid fa-trash" inert></i></a>
     </div>`;
@@ -185,8 +197,7 @@ async function droppedFeature(event) {
   }
   // A character's copy stands for its source; the identifier matches either way.
   const uuid = doc.isEmbedded ? doc._stats?.compendiumSource || doc.getFlag("pf1", "source") || doc.uuid : doc.uuid;
-  const hasId = !!CONFIG.Item.documentClasses[doc.type]?.system?.hasIdentifier;
-  const tag = hasId ? doc.system?.tag || pf1.utils.createTag(doc.name ?? "") || null : null;
+  const tag = hasTag(doc.type) ? doc.system?.tag || pf1.utils.createTag(doc.name ?? "") || null : null;
   return { uuid, name: doc.name, type: doc.type, tag };
 }
 
@@ -308,44 +319,24 @@ async function setPrereq(parent, uuid, entry) {
 
 // ─── Row control ────────────────────────────────────────────────────────────────
 
-/** A lock button on every row of the system's Supplements tab, left of the other row controls. */
-export function decoratePrereqRows(panel, { item, editable }) {
-  for (const row of panel.querySelectorAll("tr.links-item[data-uuid]")) {
-    const uuid = row.dataset.uuid;
-    const cell = row.querySelector("td.item-name");
-    if (!uuid || !cell) continue;
-    cell.querySelector(".el-prereq")?.remove();
+/** A row's lock button, or null when there is nothing to show. */
+export function prereqControl({ item, uuid, name, editable }) {
+  const prereq = prereqOf(item, uuid);
+  if (!prereq && !editable) return null;
 
-    const prereq = prereqOf(item, uuid);
-    if (!prereq && !editable) continue;
-
-    const btn = document.createElement("a");
-    btn.className = `el-prereq${prereq ? " active" : ""}`;
-    let tip = prereq ? esc(t("PF1EL.Prereq.Set", { text: describePrereq(prereq) })) : esc(t("PF1EL.Prereq.Add"));
-    const why = prereq && item.actor ? unmetText(item.actor, prereq) : "";
-    if (why) tip += `<br>${esc(t("PF1EL.Prereq.NotYet", { why }))}`;
-    btn.dataset.tooltip = tip;
-    btn.innerHTML = `<i class="fa-solid ${prereq ? "fa-lock" : "fa-lock-open"}" inert></i>`;
-    const before = cell.querySelector(".el-rename") ?? cell.querySelector(".el-flags") ?? cell.querySelector(".el-scripts") ?? cell.querySelector("a.source-item");
-    if (before) cell.insertBefore(btn, before);
-    else cell.append(btn);
-
-    btn.addEventListener("click", async (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (!editable) return;
-      const name = cell.querySelector(".name")?.textContent?.trim() ?? "";
-      const next = await promptPrereq(prereqOf(item, uuid), name);
-      if (next === null) return;
-      await setPrereq(item, uuid, next === "clear" ? {} : normalize(next));
-    });
-  }
+  let tooltip = prereq ? esc(t("PF1EL.Prereq.Set", { text: describePrereq(prereq) })) : esc(t("PF1EL.Prereq.Add"));
+  const why = prereq && item.actor ? unmetText(item.actor, prereq) : "";
+  if (why) tooltip += `<br>${esc(t("PF1EL.Prereq.NotYet", { why }))}`;
+  return rowControl({
+    cls: "el-prereq",
+    active: !!prereq,
+    tooltip,
+    html: `<i class="fa-solid ${prereq ? "fa-lock" : "fa-lock-open"}" inert></i>`,
+    onClick: editable
+      ? async () => {
+          const next = await promptPrereq(prereqOf(item, uuid), name);
+          if (next !== null) await setPrereq(item, uuid, next === "clear" ? {} : normalize(next));
+        }
+      : null,
+  });
 }
-
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (!item) return;
-  const el = html?.[0] ?? html;
-  const panel = el.querySelector(`section.links-body .tab[data-group="links"][data-tab="${CORE_SUPPLEMENTS_TAB}"]`);
-  if (panel) decoratePrereqRows(panel, { item, editable: app.isEditable });
-});

@@ -1,12 +1,12 @@
-<div class="tab enhanced-links-tab" data-group="links" data-tab="{{tabId}}">
+<div class="tab el-links el-spells" data-group="links" data-tab="{{tabId}}">
   <div class="help-text">
-    <i class="help-icon fa-solid fa-info-circle"></i> {{help}}
+    <i class="help-icon fa-solid fa-info-circle"></i> {{localize "PF1EL.Help.SpellSupplements"}}
   </div>
 
   <div class="el-controls">
     <label class="el-control">
       <span>{{localize "PF1EL.Mode.Label"}}</span>
-      <select class="el-mode" {{#unless editable}}disabled{{/unless}}>
+      <select class="el-mode">
         <option value="class" {{#if isClassMode}}selected{{/if}} {{#unless canClass}}disabled{{/unless}}>
           {{localize "PF1EL.Mode.Class"}}
         </option>
@@ -22,7 +22,7 @@
     {{#if isKindMode}}
     <label class="el-control">
       <span>{{localize "PF1EL.Kind.Label"}}</span>
-      <select class="el-kind" {{#unless editable}}disabled{{/unless}}>
+      <select class="el-kind">
         {{#each kindOptions}}
         <option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>
         {{/each}}
@@ -31,14 +31,14 @@
     {{/if}}
 
     <label class="el-control el-checkbox">
-      <input type="checkbox" class="el-gated" {{#if gated}}checked{{/if}} {{#unless editable}}disabled{{/unless}}>
+      <input type="checkbox" class="el-gated" {{#if gated}}checked{{/if}}>
       <span>{{localize "PF1EL.Gating.Label"}}</span>
     </label>
 
     {{#if showGateBy}}
     <label class="el-control">
       <span>{{localize "PF1EL.GateBy.Label"}}</span>
-      <select class="el-gate-by" {{#unless editable}}disabled{{/unless}}>
+      <select class="el-gate-by">
         <option value="hd" {{#unless gateByClass}}selected{{/unless}}>{{localize "PF1EL.GateBy.Hd"}}</option>
         <option value="class" {{#if gateByClass}}selected{{/if}}>{{localize "PF1EL.GateBy.Class"}}</option>
       </select>
@@ -47,32 +47,31 @@
 
     {{#if isBookMode}}
     <label class="el-control el-checkbox" data-tooltip="PF1EL.Castable.Hint">
-      <input type="checkbox" class="el-castable" {{#if requireCastable}}checked{{/if}}
-        {{#unless editable}}disabled{{/unless}}>
+      <input type="checkbox" class="el-castable" {{#if requireCastable}}checked{{/if}}>
       <span>{{localize "PF1EL.Castable.Label"}}</span>
     </label>
 
     <label class="el-control el-checkbox" data-tooltip="PF1EL.Domain.Hint">
-      <input type="checkbox" class="el-domain" {{#if domain}}checked{{/if}} {{#unless editable}}disabled{{/unless}}>
+      <input type="checkbox" class="el-domain" {{#if domain}}checked{{/if}}>
       <span>{{localize "PF1EL.Domain.Label"}}</span>
     </label>
     {{/if}}
 
     {{#if isClassMode}}
     <label class="el-control el-checkbox" data-tooltip="PF1EL.BonusKnown.Hint">
-      <input type="checkbox" class="el-bonus-known" {{#if bonusKnown}}checked{{/if}} {{#unless editable}}disabled{{/unless}}>
+      <input type="checkbox" class="el-bonus-known" {{#if bonusKnown}}checked{{/if}}>
       <span>{{localize "PF1EL.BonusKnown.Label"}}</span>
     </label>
     {{/if}}
 
     <label class="el-control" data-tooltip="PF1EL.RequireFlag.Hint">
       <span>{{localize "PF1EL.RequireFlag.Label"}}</span>
-      <input type="text" class="el-require-flag" value="{{requireFlag}}" {{#unless editable}}disabled{{/unless}}>
+      <input type="text" class="el-require-flag" value="{{requireFlag}}">
     </label>
 
     {{#if showWorn}}
     <label class="el-control el-checkbox" data-tooltip="PF1EL.Worn.Hint">
-      <input type="checkbox" class="el-require-worn" {{#if requireWorn}}checked{{/if}} {{#unless editable}}disabled{{/unless}}>
+      <input type="checkbox" class="el-require-worn" {{#if requireWorn}}checked{{/if}}>
       <span>{{localize "PF1EL.Worn.Label"}}</span>
     </label>
     {{/if}}
@@ -99,65 +98,65 @@
   </div>
   {{/if}}
 
-  <table class="item-links">
-    <tr>
-      <th>{{localize "PF1.Item"}}</th>
-      {{#if gated}}
-      <th class="extra-field">{{localize "PF1EL.Field.Level"}}</th>
-      <th class="extra-field" data-tooltip="PF1EL.UntilHint">{{localize "PF1EL.Field.Until"}}</th>
-      {{/if}}
-      {{#if isSpelllikeMode}}
-      <th class="extra-field">{{localize "PF1EL.Field.PerDay"}}</th>
-      <th class="extra-field" data-tooltip="PF1EL.PoolHint">{{localize "PF1EL.Field.Pool"}}</th>
-      {{/if}}
-      <th class="controls"></th>
-    </tr>
-    {{#each items}}
-    <tr class="links-item{{#if broken}} broken-link{{/if}}" data-uuid="{{uuid}}" data-index="{{index}}">
-      <td class="item-name">
-        <img src="{{img}}" width="24" height="24">
-        <span class="name">
-          {{name}}{{#if broken}} <i class="fa-solid fa-link-slash" data-tooltip="PF1.Missing"></i>{{/if}}
-        </span>
-        {{#unless broken}}
-        <a class="source-item" data-uuid="{{uuid}}" data-tooltip="UUID: {{uuid}}">
-          <i class="fa-solid fa-book compendium-icon" inert></i>
-        </a>
-        {{/unless}}
-      </td>
-      {{#if @root.gated}}
-      <td class="extra-field">
-        <input class="el-level" type="number" min="0" step="1" value="{{level}}" data-index="{{index}}"
-          {{#unless @root.editable}}disabled{{/unless}}>
-      </td>
-      <td class="extra-field">
-        <input class="el-until" type="number" min="0" step="1" value="{{until}}" data-index="{{index}}"
-          data-tooltip="PF1EL.UntilHint" {{#unless @root.editable}}disabled{{/unless}}>
-      </td>
-      {{/if}}
-      {{#if @root.isSpelllikeMode}}
-      <td class="extra-field">
-        <input class="el-perday" type="text" value="{{perDay}}" data-index="{{index}}"
-          data-tooltip="PF1EL.PerDayHint" {{#unless @root.editable}}disabled{{/unless}}>
-      </td>
-      <td class="extra-field">
-        <select class="el-pool" data-index="{{index}}" data-tooltip="PF1EL.PoolHint"
-          {{#unless @root.editable}}disabled{{/unless}}>
-          <option value="">{{localize "PF1EL.Pool.None"}}</option>
-          {{#each poolOptions}}
-          <option value="{{id}}" {{#if selected}}selected{{/if}}>{{id}}</option>
-          {{/each}}
-        </select>
-      </td>
-      {{/if}}
-      <td class="controls">
-        {{#if @root.editable}}
-        <a class="link-control delete-link" data-index="{{index}}" data-tooltip="PF1.DeleteItem">
-          <i class="fa-solid fa-trash"></i>
-        </a>
+  <div class="scrolling">
+    <table class="item-links">
+      <tr>
+        <th>{{localize "PF1.Item"}}</th>
+        {{#if gated}}
+        <th class="extra-field">{{localize "PF1EL.Field.Level"}}</th>
+        <th class="extra-field" data-tooltip="PF1EL.UntilHint">{{localize "PF1EL.Field.Until"}}</th>
         {{/if}}
-      </td>
-    </tr>
-    {{/each}}
-  </table>
+        {{#if isSpelllikeMode}}
+        <th class="extra-field">{{localize "PF1EL.Field.PerDay"}}</th>
+        <th class="extra-field" data-tooltip="PF1EL.PoolHint">{{localize "PF1EL.Field.Pool"}}</th>
+        {{/if}}
+        <th class="controls"></th>
+      </tr>
+      {{#each items}}
+      <tr class="links-item{{#if broken}} broken-link{{/if}}" data-uuid="{{uuid}}" data-index="{{index}}">
+        <td class="item-name draggable" data-action="openDocumentContext">
+          <img src="{{img}}" width="24" height="24">
+          <span class="name">
+            {{name}}{{#if broken}} <i class="fa-solid fa-link-slash" data-tooltip="PF1.Missing"></i>{{/if}}
+          </span>
+          {{#unless broken}}
+          <a class="source-item" data-action="openDocument" data-uuid="{{uuid}}" data-tooltip-text="UUID: {{uuid}}">
+            <i class="fa-solid fa-book compendium-icon" inert></i>
+          </a>
+          {{/unless}}
+        </td>
+        {{#if @root.gated}}
+        <td class="extra-field">
+          <input class="el-level" type="number" min="0" step="1" value="{{level}}" data-index="{{index}}">
+        </td>
+        <td class="extra-field">
+          <input class="el-until" type="number" min="0" step="1" value="{{until}}" data-index="{{index}}"
+            data-tooltip="PF1EL.UntilHint">
+        </td>
+        {{/if}}
+        {{#if @root.isSpelllikeMode}}
+        <td class="extra-field">
+          <input class="el-perday" type="text" value="{{perDay}}" data-index="{{index}}"
+            data-tooltip="PF1EL.PerDayHint">
+        </td>
+        <td class="extra-field">
+          <select class="el-pool" data-index="{{index}}" data-tooltip="PF1EL.PoolHint">
+            <option value="">{{localize "PF1EL.Pool.None"}}</option>
+            {{#each poolOptions}}
+            <option value="{{id}}" {{#if selected}}selected{{/if}}>{{id}}</option>
+            {{/each}}
+          </select>
+        </td>
+        {{/if}}
+        <td class="controls">
+          {{#if @root.editable}}
+          <a class="link-control el-remove" data-index="{{index}}" data-tooltip="PF1.Delete.Item.Verb">
+            <i class="fa-solid fa-trash"></i>
+          </a>
+          {{/if}}
+        </td>
+      </tr>
+      {{/each}}
+    </table>
+  </div>
 </div>

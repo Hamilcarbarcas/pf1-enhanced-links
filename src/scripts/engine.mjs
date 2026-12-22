@@ -1,26 +1,25 @@
-/* PF1 Enhanced Links — gating engine (Phase 2)
+/* PF1 Enhanced Links: the gating engine
  *
- * Turns the configuration authored in Phase 1 into real actor items. One
- * primitive drives both features:
+ * Turns the links configured on an actor's items into real items:
  *
- *     evaluate a gate → create-as-grant on cross → remove on gate-down
+ *     evaluate a gate, create the grant when it is met, remove it when it isn't
  *
- * Triggers: pf1ClassLevelChange (class level / HD changes), plus create/update/
- * delete of the configured parent items. Each event runs a full reconcile of the
- * actor: a fixpoint loop that keeps re-scanning until a pass makes no change, so
- * nested grants (a granted feat that itself grants more) are all caught.
+ * Any change that can move a gate (a class level, a feature, a skill rank, a spellcasting
+ * profile, the configuration itself) runs a full reconcile of the actor: a loop that keeps
+ * re-scanning until a pass changes nothing, so a granted item that itself grants more is
+ * caught.
  *
  * Grants are tracked two ways:
- *   • a `granted` ledger flag on each PARENT: { [createdItemId]: {source, ...} }
- *   • `flags[MODULE_ID].grantParent / grantSource` stamped on each CREATED item
- * The ledger drives gate-down teardown; the stamps drive parent-deletion cleanup
- * and let a reload reconcile without duplicating.
+ *   - a `granted` ledger flag on each PARENT: { [createdItemId]: { source, ... } }
+ *   - `flags[MODULE_ID].grantParent / grantSource` on each CREATED item
  *
- * Only the primary GM client runs the engine, so grants aren't created N times
- * across connected clients. With no GM connected, the client of the user who made
- * the change runs it for that actor instead: every write here is owner-level, and
- * no other client is running the engine to race it. A class level change with no
- * GM connected still waits, since its hook carries no user.
+ * Leveled rows (DESIGN.md § Feature 1) are shared with PF1. It grants a class's own rows,
+ * without the ones an archetype replaces or this module changes in some way; the latter,
+ * and every leveled row of a feature, are the engine's.
+ *
+ * Only the primary GM's client runs the engine, so grants aren't created once per client.
+ * With no GM connected, the client of the user who made the change runs it for that actor
+ * instead: every write here is owner-level, and no other client is running the engine.
  */
 
 import {
@@ -29,7 +28,6 @@ import {
   GATE_BY,
   POOL_IDS,
   POOL_FLAG,
-  getClassFeatures,
   getSpellSupplements,
   getAssociatedClass,
   getArchetype,
@@ -39,21 +37,37 @@ import {
 import { SCRIPT_TAB, scriptsFor, runCreateScripts } from "./create-scripts.mjs";
 import { applyRename, renameFor } from "./renames.mjs";
 import { applyLinkFlags, hasLinkFlags } from "./link-flags.mjs";
-import { dedupeEnabled, dataKeys, findExisting, isManaged, referencers } from "./dedupe.mjs";
+import { dedupeEnabled, dataKeys, findExisting, isManaged, referencers, sourceKeys, uniform } from "./dedupe.mjs";
+import { leveledRows } from "./links.mjs";
+import {
+  HD_CLASS,
+  SPELLLIKE_IDS,
+  classProfile,
+  ensureSpelllikeProfile,
+  grantedBy,
+  listTagOf,
+  maxLevelOf,
+  profileOf,
+  profilesOf,
+  spelllikeProfile,
+} from "./profiles.mjs";
 import { BOOK_FLAG, resolveBook, settleBookChoices } from "./supplement-book.mjs";
-import { hasSpellcasting, hasSpellcastingLedger, listTagOf, maxLevelOf, reconcileSpellcasting } from "./spellcasting.mjs";
+import { hasSpellcasting } from "./casting-config.mjs";
+import { addends } from "./casting-profiles.mjs";
+import { reconcileSpellcasting } from "./spellcasting.mjs";
 import {
   GRANT_AS,
   PICKS_FLAG,
   classTagFor,
+  isConverted,
   isDormant,
   pickPerDay,
   pickedGrants,
   settleSelections,
   slotsOf,
 } from "./selections.mjs";
-import { gatedLinks, hasGatedSupplements, hasFeatureGates, statsOf } from "./supplement-prereqs.mjs";
-import { classSetup } from "./supplement-levels.mjs";
+import { gatedLinks, hasGatedSupplements, hasFeatureGates, prereqOf, statsOf } from "./supplement-prereqs.mjs";
+import { classSetup, entryOf } from "./supplement-levels.mjs";
 import { meets } from "./prereq-rules.mjs";
 
 const LOG = "PF1 Enhanced Links |";
@@ -88,6 +102,12 @@ const rerun = new Map();
 const cascading = new Set();
 const CASCADE_MS = 5_000;
 
+// Class level changes PF1 is still granting or removing items for: actor id ->
+// { classes: Map(class id -> ids still to be deleted, or null while grants are awaited),
+//   userId, timer }. The engine stands down for the actor until that has landed.
+const leveling = new Map();
+const LEVELING_MS = 4_000;
+
 // Class deletions in progress: actor id -> { ids: items still to go, userId, timer }.
 // The engine stands down for the actor until they are all gone. DESIGN.md § Feature 3.
 const teardowns = new Map();
@@ -108,10 +128,8 @@ function mayReconcile(actor, userId) {
   return !game.users?.activeGM && !!userId && userId === game.user?.id && actor.isOwner === true;
 }
 
-/** Normalize a uuid for comparison (relative vs absolute forms). */
-function uniformUuid(uuid) {
-  return pf1?.utils?.internal?.uniformUuid?.(uuid) ?? uuid ?? "";
-}
+/** Whether something the system is still doing to this actor keeps the engine from running. */
+const standingDown = (actor) => teardowns.has(actor.id) || leveling.has(actor.id);
 
 // ─── Gate quantities ────────────────────────────────────────────────────────────
 
@@ -126,56 +144,28 @@ function hdTotal(actor) {
   return actor.system?.attributes?.hd?.total ?? 0;
 }
 
-/** Book key whose class is the given tag, or null (non-caster / no match). */
-function findSpellbookByClass(actor, tag) {
-  const books = actor.system?.attributes?.spells?.spellbooks ?? {};
-  for (const [key, book] of Object.entries(books)) {
-    if (book?.class === tag) return key;
-  }
-  return null;
-}
+/** Identifier of the profile a class's spells go to, or null. */
+const profileIdOf = (actor, tag) => classProfile(actor, tag)?.system.identifier ?? null;
+
+/** Identifier of the actor's spell-like abilities profile, or the one it will get. */
+const spelllikeId = (actor) => spelllikeProfile(actor)?.system.identifier ?? "sl";
 
 /**
- * Whether a book can currently cast the given spell level.
+ * Whether a profile can currently cast the given spell level.
  *
- * Mirrors the system's own "which spell levels does this book show" computation in
- * ActorSheetPF#_prepareSpellbook — which lives in the sheet, not in actor data, so
- * there is nothing on the actor to read this off of.
- *
- * Deliberately progression-only. The system has a SECOND ceiling — the casting
- * ability score (actor-pf's `maxLevelByAblScore`, surfaced as `lowAbilityScore`) —
- * that is NOT consulted here: it moves with ability damage and buffs, and since a
- * gate going false tears the grant down, folding it in would make spells flap on
- * and off the sheet mid-combat.
- *
- * `casterType` and `spellPreparationMode` are read after actor prep, which has
- * already normalized invalid values (see actor-pf's caster-type auto-correct).
+ * By progression only. The casting ability score also caps spell levels, but it moves with
+ * ability damage and buffs, and a gate going false tears the grant down: following it would
+ * make spells come and go mid-combat.
  */
-function canCastLevel(actor, bookId, spellLevel) {
-  const book = actor.system?.attributes?.spells?.spellbooks?.[bookId];
-  if (!book) return false;
-  if (spellLevel <= 0 && !book.hasCantrips) return false;
-
-  let max;
-  if (book.autoSpellLevelCalculation) {
-    const cl = book.cl?.autoSpellLevelTotal ?? 0;
-    if (cl < 1) return false; // no caster levels yet — nothing is castable
-    const table = pf1.config.casterProgression?.castsPerDay?.[book.spellPreparationMode]?.[book.casterType];
-    // Clamp like the system does elsewhere for this table, so a CL pushed past 20
-    // by a buff reads the level-20 row instead of falling off the end.
-    const casts = table?.[Math.clamp(cl, 1, 20) - 1];
-    if (!casts) return false;
-    max = casts.length - 1;
-  } else {
-    // Manual slots: the system has no progression to consult and falls back to
-    // caster type alone, so this ceiling does not move with level. The entry's own
-    // level threshold is what paces a manual book.
-    max = book.casterType === "low" ? 4 : book.casterType === "med" ? 6 : 9;
-  }
-  // A book whose list stops short (a warpriest on the cleric list) never takes a spell above it.
-  const cap = maxLevelOf(actor, bookId);
-  if (cap !== null) max = Math.min(max, cap);
-  return spellLevel <= max;
+function canCastLevel(actor, id, spellLevel) {
+  const profile = profileOf(actor, id)?.system;
+  if (!profile) return false;
+  // Below class level 1 PF1 stops early and leaves every level marked valid.
+  if (profile.slots.auto && !(profile.cl.class >= 1)) return false;
+  if (profile.levels[spellLevel]?.valid !== true) return false;
+  // A profile whose list stops short (a warpriest on the cleric list) never takes a spell above it.
+  const cap = maxLevelOf(actor, id);
+  return cap === null || spellLevel <= cap;
 }
 
 /**
@@ -195,7 +185,7 @@ function resolveSpellLevel(source, tag, mode, domainOf = null) {
   return source.system?.level ?? 0;
 }
 
-/** "Fire Domain", "Ash Subdomain", "Fire Elemental School" → "fire" / "ash". */
+/** "Fire Domain", "Ash Subdomain", "Fire Elemental School" gives "fire" / "ash". */
 function domainKeyOf(name) {
   return String(name ?? "")
     .replace(/\(.*?\)/g, "")
@@ -224,7 +214,7 @@ function domainListLevel(source, parent) {
 /**
  * Resolve source uuids once per reconcile. The fixpoint loop re-runs the desired-set
  * computation on every pass, and the castable check needs each spell's document just
- * to read its level — without memoizing, one configured spell would be fetched up to
+ * to read its level: without memoizing, one configured spell would be fetched up to
  * MAX_PASSES times per parent. Promises are cached, so concurrent asks dedupe too.
  */
 function makeSourceCache() {
@@ -272,83 +262,63 @@ async function buildSupplement(uuid, parent) {
   return data;
 }
 
-/** The links tab a desired entry's renames and create scripts belong to. */
-function tabOf(kind) {
-  if (kind === "classFeature") return SCRIPT_TAB.classFeatures;
-  if (kind === "supplement") return SCRIPT_TAB.supplements;
-  return SCRIPT_TAB.spellSupplements;
-}
+/** The links tab a desired entry's renames, flags and create scripts belong to. */
+const tabOf = (kind) => (kind === "spell" ? SCRIPT_TAB.spellSupplements : SCRIPT_TAB.supplements);
 
-async function buildClassFeature(uuid, tag, parentId) {
+/** A leveled row's item, bound to the granting item's class. */
+async function buildClassFeature(uuid, tag, parent) {
   const built = await buildFromSource(uuid);
   if (!built) return null;
   const { data } = built;
-  foundry.utils.setProperty(data, "system.class", tag); // bind to the parent's class
-  stampGrant(data, uuid, parentId);
+  foundry.utils.setProperty(data, "system.class", tag);
+  const setup = classSetup(data, [parent], uuid);
+  if (setup) for (const [path, value] of Object.entries(setup)) foundry.utils.setProperty(data, path, value);
+  stampGrant(data, uuid, parent.id);
   return data;
-}
-
-/** Top-level `+` addends of a formula. A lone "0" counts as empty. */
-function formulaAddends(formula) {
-  const out = [];
-  let depth = 0;
-  let cur = "";
-  for (const ch of String(formula ?? "")) {
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth--;
-    if (ch === "+" && depth === 0) {
-      out.push(cur);
-      cur = "";
-    } else cur += ch;
-  }
-  out.push(cur);
-  return out.map((s) => s.trim()).filter((s) => s && s !== "0");
 }
 
 /**
  * Keep each spell level's known offset in step with the bonus spells granted there.
  * DESIGN.md § Bonus spells known.
  *
- * On a spontaneous book the system counts every spell against the level's spells
- * known. A granted spell stamped as a bonus adds one to that level's own
- * `preparedOffsetFormula`, as a labeled addend this module owns and nothing else in
- * the formula. The addend is the whole record: it is rewritten from the spells on the
- * actor each pass, so there is no ledger to drift.
+ * On a spontaneous profile PF1 counts every spell against the level's spells known. A
+ * granted spell stamped as a bonus adds one to that level's own `preparedFormula`, as a
+ * labeled addend this module owns and nothing else in the formula. The addend is the whole
+ * record: it is rewritten from the spells on the actor each pass.
  */
 async function settleKnownBonus(actor) {
-  const books = actor.system?.attributes?.spells?.spellbooks ?? {};
   const want = new Map();
-  for (const spell of actor.itemTypes?.spell ?? []) {
+  for (const spell of actor.itemTypes.spell) {
     if (spell.getFlag(MODULE_ID, KNOWN_STAMP) !== true || !spell.getFlag(MODULE_ID, GRANT_PARENT)) continue;
-    // A Domain/School spell is counted in the book's own pool for those.
-    if (spell.system?.domain === true) continue;
-    const bookId = spell.system?.spellbook;
-    if (books[bookId]?.spellPreparationMode !== "spontaneous") continue;
-    const key = `${bookId}.spell${spell.system.level}`;
+    // A Domain/School spell is counted in the profile's own pool for those.
+    if (spell.system.domain === true) continue;
+    const profile = profileOf(actor, spell.system.profile);
+    if (profile?.system.type !== "spontaneous") continue;
+    const key = `${profile.id}.${spell.system.level}`;
     want.set(key, (want.get(key) ?? 0) + 1);
   }
 
-  const update = {};
-  for (const [bookId, book] of Object.entries(books)) {
+  const updates = [];
+  for (const profile of profilesOf(actor)) {
+    const update = {};
     for (let level = 0; level < 10; level++) {
-      const stored = actor._source.system?.attributes?.spells?.spellbooks?.[bookId]?.spells?.[`spell${level}`]?.preparedOffsetFormula ?? "";
-      const terms = formulaAddends(stored);
+      const terms = addends(profile._source.system.levels?.[level]?.preparedFormula);
       const others = terms.filter((term) => !KNOWN_TERM_RE.test(term));
-      const n = want.get(`${bookId}.spell${level}`) ?? 0;
+      const n = want.get(`${profile.id}.${level}`) ?? 0;
       // Untouched unless this module has, or needs, an addend here.
       if (!n && others.length === terms.length) continue;
       const next = [...others, ...(n ? [`${n}[${KNOWN_TERM}]`] : [])].join(" + ");
-      if (next !== terms.join(" + ")) {
-        update[`system.attributes.spells.spellbooks.${bookId}.spells.spell${level}.preparedOffsetFormula`] = next;
-      }
+      if (next !== terms.join(" + ")) update[`system.levels.${level}.preparedFormula`] = next;
     }
+    if (!foundry.utils.isEmpty(update)) updates.push({ _id: profile.id, ...update });
   }
-  if (!Object.keys(update).length) return false;
-  await actor.update(update, { render: false });
+  if (!updates.length) return false;
+  await actor.updateEmbeddedDocuments("Item", updates, { render: false });
   return true;
 }
 
 async function buildSpell(
+  actor,
   uuid,
   bookId,
   tag,
@@ -368,13 +338,18 @@ async function buildSpell(
     console.warn(LOG, "spell supplement source is not a spell:", uuid);
     return null;
   }
-  foundry.utils.setProperty(data, "system.spellbook", bookId);
+  foundry.utils.setProperty(data, "system.profile", bookId);
   foundry.utils.setProperty(data, "system.level", resolveSpellLevel(source, tag, mode, domain ? domainOf : null));
   if (domain) {
     foundry.utils.setProperty(data, "system.domain", true);
     foundry.utils.setProperty(data, `flags.${MODULE_ID}.${DOMAIN_STAMP}`, true);
   }
   if (bonusKnown) foundry.utils.setProperty(data, `flags.${MODULE_ID}.${KNOWN_STAMP}`, true);
+
+  // PF1 marks a new spell known only when its sheet adds it.
+  if (mode !== MODE.spelllike && profileOf(actor, bookId)?.system.type === "spontaneous") {
+    foundry.utils.setProperty(data, "system.preparation", { value: 1, max: 1 });
+  }
 
   // Spell-like uses per day: a positive count sets prepared uses; 0 means at-will.
   if (mode === MODE.spelllike) {
@@ -387,7 +362,7 @@ async function buildSpell(
       foundry.utils.setProperty(data, "system.atWill", true);
     }
 
-    // Spell-like abilities have no components — clear them all.
+    // Spell-like abilities have no components: clear them all.
     foundry.utils.setProperty(data, "system.components", {
       value: "",
       verbal: false,
@@ -407,23 +382,6 @@ async function buildSpell(
   return data;
 }
 
-/**
- * Ensure the spell-like abilities book is live enough to compute for a routed
- * spell — but only fill fields that are empty, never overwrite existing config.
- */
-async function ensureSpelllikeBook(actor) {
-  const base = "system.attributes.spells.spellbooks.spelllike";
-  const book = actor.system?.attributes?.spells?.spellbooks?.spelllike ?? {};
-  const update = {};
-  if (!book.inUse) update[`${base}.inUse`] = true;
-  // class "_hd" already drives caster level off Hit Dice (see the system's
-  // actor-pf prepareSpellbook: the _hd branch adds HD to cl.total). Do NOT also
-  // set a cl.formula of "@attributes.hd.total" — that adds HD a second time and
-  // doubles the caster level.
-  if (!book.class) update[`${base}.class`] = "_hd"; // HD-driven, like innate casting
-  if (Object.keys(update).length) await actor.update(update, { render: false });
-}
-
 // ─── Desired-grant computation ──────────────────────────────────────────────────
 
 /**
@@ -431,33 +389,35 @@ async function ensureSpelllikeBook(actor) {
  * gate is currently `met` and a `build()` that produces creation data on demand.
  *
  * Async only because the castable check has to read the spell's level off its source
- * document; `resolve` memoizes that per reconcile. `build()` stays lazy either way —
+ * document; `resolve` memoizes that per reconcile. `build()` stays lazy either way:
  * a source is only imported when its gate is actually crossed.
  */
 async function buildDesired(actor, parent, resolve) {
   const out = [];
-  const tag = getAssociatedClass(parent);
+  const tag = classTagOf(parent);
   const clvl = classLevel(actor, tag);
+  let stats = null; // the values prerequisites read, once
+  const prereqsMet = (prereq) => !prereq || meets(prereq, (stats ??= statsOf(actor)));
 
-  // Feature 1 — class-associated features (always gated by class level).
-  for (const { uuid, level } of getClassFeatures(parent)) {
-    const threshold = Number.isFinite(level) ? level : 1;
+  // Feature 1: leveled rows.
+  const owned = ownedRows(parent);
+  const replaced = owned.length && parent.type === "class" ? collectExcludedForClass(actor, tag) : null;
+  for (const { uuid, level } of owned) {
     out.push({
       source: uuid,
-      threshold,
+      threshold: level,
       kind: "classFeature",
-      met: !!tag && clvl >= threshold,
-      build: () => buildClassFeature(uuid, tag, parent.id),
+      met: !!tag && clvl >= level && !replaced?.has(uniform(uuid)) && prereqsMet(prereqOf(parent, uuid)),
+      build: () => buildClassFeature(uuid, tag, parent),
     });
   }
 
-  // Feature 2 — spell supplements. Ungated ⇒ threshold 0 (always met once a book
-  // resolves), which is how the same engine serves both gated and ungated.
+  // Feature 2: spell supplements. Ungated ones have threshold 0, met once a profile resolves.
   const cfg = getSpellSupplements(parent);
   let rollData = null; // the parent's, once, for formula Times/day
   // Kind mode: one book for every row, gated on that book's class. DESIGN.md § Spellbook by kind.
   const kindBook = cfg.mode === MODE.kind && cfg.items.length ? resolveBook(actor, parent) : null;
-  const kindBookData = kindBook ? actor.system?.attributes?.spells?.spellbooks?.[kindBook] : null;
+  const kindBookData = kindBook ? profileOf(actor, kindBook)?.system : null;
   // The flag gate, ANDed into every row.
   const flagged = !cfg.requireFlag || parent.hasItemBooleanFlag?.(cfg.requireFlag) === true;
   for (const { uuid, level, until, perDay, pool } of cfg.items) {
@@ -485,27 +445,24 @@ async function buildDesired(actor, parent, resolve) {
     let listTag = tag;
     if (cfg.mode === MODE.class) {
       gateQty = clvl;
-      bookId = tag ? findSpellbookByClass(actor, tag) : null;
+      bookId = tag ? profileIdOf(actor, tag) : null;
       if (bookId) listTag = listTagOf(actor, bookId) ?? tag;
     } else if (cfg.mode === MODE.kind) {
       bookId = kindBook;
       const bookClass = kindBookData?.class ?? null;
-      gateQty = bookClass === "_hd" ? hdTotal(actor) : classLevel(actor, bookClass);
+      gateQty = bookClass === HD_CLASS ? hdTotal(actor) : classLevel(actor, bookClass);
       listTag = bookId ? (listTagOf(actor, bookId) ?? bookClass) : null;
     } else {
       gateQty = cfg.gated && cfg.gateBy === GATE_BY.class ? clvl : hdTotal(actor);
-      bookId = "spelllike";
+      bookId = spelllikeId(actor);
       needsSpelllikeBook = true;
     }
     // Until is exclusive: the row is gone from that level on.
     const belowUntil = !cfg.gated || !(until > 0) || gateQty < until;
 
-    // Second gate: the destination book must actually be able to cast this spell's
-    // level. Class mode only — the spell-like book is HD-driven and has no class
-    // progression to outpace, which is the whole point of the check. This is what
-    // lets one feature serve a full and a partial caster: the partial caster's
-    // higher-level spells simply stay unmet until its own progression catches up,
-    // and never arrive at all if it never reaches that level.
+    // Second gate: the destination profile must be able to cast this spell's level. This is
+    // what lets one feature serve a full and a partial caster: the partial caster's higher
+    // spells stay unmet until its own progression catches up.
     let castable = true;
     if (!spelllike && cfg.requireCastable && bookId != null) {
       const source = await resolve(uuid);
@@ -527,8 +484,10 @@ async function buildDesired(actor, parent, resolve) {
       book: cfg.mode === MODE.kind ? bookId : undefined,
       build: () =>
         buildSpell(
+          actor,
           uuid,
-          bookId,
+          // The spell-like profile may only exist by now.
+          spelllike ? spelllikeId(actor) : bookId,
           listTag,
           cfg.mode,
           parent.id,
@@ -561,13 +520,21 @@ async function buildDesired(actor, parent, resolve) {
         needsSpelllikeBook: true,
         stackable: true,
         build: () =>
-          buildSpell(pick.uuid, "spelllike", "", MODE.spelllike, parent.id, pickPerDay(parent, row.id, pick.uuid) ?? 0),
+          buildSpell(
+            actor,
+            pick.uuid,
+            spelllikeId(actor),
+            "",
+            MODE.spelllike,
+            parent.id,
+            pickPerDay(parent, row.id, pick.uuid) ?? 0
+          ),
       });
       continue;
     }
     if (spellMode === GRANT_AS.class) {
       const classTag = pick.tag || classTagFor(actor, await resolve(pick.uuid)) || "";
-      const bookId = classTag ? findSpellbookByClass(actor, classTag) : null;
+      const bookId = classTag ? profileIdOf(actor, classTag) : null;
       const listTag = bookId ? listTagOf(actor, bookId) ?? classTag : classTag;
       out.push({
         source: pick.uuid,
@@ -579,7 +546,7 @@ async function buildDesired(actor, parent, resolve) {
         domain: row.domain,
         bonusKnown: row.bonusKnown,
         build: () =>
-          buildSpell(pick.uuid, bookId, listTag, MODE.class, parent.id, 0, null, false, row.domain, row.bonusKnown, parent),
+          buildSpell(actor, pick.uuid, bookId, listTag, MODE.class, parent.id, 0, null, false, row.domain, row.bonusKnown, parent),
       });
       continue;
     }
@@ -589,7 +556,7 @@ async function buildDesired(actor, parent, resolve) {
       kind: "selection",
       met: true,
       build: async () => {
-        const data = await buildClassFeature(pick.uuid, pick.tag, parent.id);
+        const data = await buildClassFeature(pick.uuid, pick.tag, parent);
         if (!data) return data;
         // A feat with no class of its own: the picked item says which class it is for.
         if (!pick.tag) data.system.class = classTagFor(actor, data) ?? "";
@@ -601,22 +568,125 @@ async function buildDesired(actor, parent, resolve) {
     });
   }
 
-  // Feature 9 — system supplements with prerequisites. Ungated ones stay the system's.
-  const gated = gatedLinks(parent);
-  if (gated.length) {
-    const stats = statsOf(actor);
-    for (const { uuid, prereq } of gated) {
-      out.push({
-        source: uuid,
-        threshold: 0,
-        kind: "supplement",
-        met: meets(prereq, stats),
-        build: () => buildSupplement(uuid, parent),
-      });
-    }
+  // Feature 9: plain supplements with prerequisites. Ungated ones stay the system's.
+  for (const { uuid, level, prereq } of gatedLinks(parent)) {
+    if (level > 0 && hasLeveledRows(parent)) continue; // above
+    out.push({
+      source: uuid,
+      threshold: 0,
+      kind: "supplement",
+      met: prereqsMet(prereq),
+      build: () => buildSupplement(uuid, parent),
+    });
   }
 
   return out;
+}
+
+// ─── Leveled rows ───────────────────────────────────────────────────────────────
+
+/** Whether this item's type has leveled rows at all. */
+const hasLeveledRows = (item) => item.type === "class" || item.type === "feat";
+
+/** The class whose level gates an item's leveled rows: its own for a class. */
+const classTagOf = (item) => (item.type === "class" ? item.system.tag : getAssociatedClass(item));
+
+/** Whether something of this module is set on a row, so the engine must grant it. */
+function isCustomized(parent, uuid) {
+  const tab = SCRIPT_TAB.supplements;
+  return (
+    !!prereqOf(parent, uuid) ||
+    !!renameFor(parent, tab, uuid) ||
+    hasLinkFlags(parent, tab, uuid) ||
+    scriptsFor(parent, tab, uuid).length > 0 ||
+    !!entryOf(parent, uuid)
+  );
+}
+
+/**
+ * The leveled rows the engine grants: every one of a feature's, and those of a class that
+ * are customized or that it has already granted. A source listed at two levels counts once,
+ * at the lower.
+ */
+function ownedRows(parent) {
+  if (!hasLeveledRows(parent)) return [];
+  const rows = new Map();
+  for (const row of leveledRows(parent)) {
+    const key = uniform(row.uuid);
+    if (!(rows.get(key)?.level <= row.level)) rows.set(key, row);
+  }
+  if (parent.type !== "class" || !rows.size) return [...rows.values()];
+  const granted = new Set(
+    Object.values(parent.getFlag(MODULE_ID, GRANTED) ?? {})
+      .filter((rec) => rec.kind === "classFeature")
+      .flatMap(recSources)
+      .map(uniform)
+  );
+  return [...rows].filter(([key, row]) => granted.has(key) || isCustomized(parent, row.uuid)).map(([, row]) => row);
+}
+
+/** Sources of a class's leveled rows that PF1 must not grant: replaced, or the engine's. */
+function hiddenSources(actor, cls) {
+  const hidden = collectExcludedForClass(actor, cls.system.tag);
+  for (const row of ownedRows(cls)) hidden.add(uniform(row.uuid));
+  return hidden;
+}
+
+/** The items PF1 granted for a class's or feature's leveled rows: [[id, level]]. */
+const associationsOf = (item) => Object.entries(item.getFlag("pf1", "links.classAssociations") ?? {});
+
+/** An item PF1 already granted for this source of the parent, or null. */
+function findAssociated(actor, parent, source) {
+  const key = uniform(source);
+  for (const [id] of associationsOf(parent)) {
+    const item = actor.items.get(id);
+    if (item && !cascading.has(id) && sourceKeys(item).includes(key)) return item;
+  }
+  return null;
+}
+
+/**
+ * Note a class level change PF1 is about to act on, so the engine waits for it instead of
+ * working on an actor whose grants are still on their way. Every client keeps the note;
+ * only the one running the engine reads it.
+ */
+function beginLeveling(actor, cls, from, to, userId) {
+  if (isDormant() || from === to) return;
+  let waiting = null;
+  if (to > from) {
+    const hidden = hiddenSources(actor, cls);
+    if (!leveledRows(cls).some((r) => r.level > from && r.level <= to && !hidden.has(uniform(r.uuid)))) return;
+  } else {
+    const granters = [cls, ...actor.itemTypes.feat.filter((it) => it.system.class === cls.system.tag)];
+    waiting = new Set();
+    for (const [id, level] of granters.flatMap(associationsOf)) if (level > to && actor.items.has(id)) waiting.add(id);
+    if (!waiting.size) return;
+  }
+  const entry = leveling.get(actor.id) ?? { classes: new Map() };
+  clearTimeout(entry.timer);
+  entry.userId = userId;
+  entry.classes.set(cls.id, waiting);
+  entry.timer = setTimeout(() => endLeveling(actor), LEVELING_MS);
+  leveling.set(actor.id, entry);
+}
+
+function endLeveling(actor) {
+  const entry = leveling.get(actor.id);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  leveling.delete(actor.id);
+  requestReconcile(actor, entry.userId);
+}
+
+/** Part of what a level change was waiting for has landed. */
+function leveled(actor, { grantsOf = null, deleted = null }) {
+  const entry = leveling.get(actor.id);
+  if (!entry) return;
+  for (const [classId, waiting] of entry.classes) {
+    if (classId === deleted || (waiting === null && classId === grantsOf)) entry.classes.delete(classId);
+    else if (waiting?.delete(deleted) && !waiting.size) entry.classes.delete(classId);
+  }
+  if (!entry.classes.size) endLeveling(actor);
 }
 
 // ─── Archetypes ─────────────────────────────────────────────────────────────────
@@ -633,7 +703,7 @@ function collectExcludedForClass(actor, tag) {
     const arch = getArchetype(it);
     if (!arch.replaces || !arch.excluded.length) continue;
     if (getAssociatedClass(it) !== tag) continue;
-    for (const u of arch.excluded) set.add(uniformUuid(u));
+    for (const u of arch.excluded) set.add(uniform(u));
   }
   return set;
 }
@@ -646,15 +716,15 @@ function collectAllExcluded(actor) {
     if (!arch.replaces || !arch.excluded.length) continue;
     const tag = getAssociatedClass(it);
     if (!tag || !actor.classes?.[tag]) continue;
-    for (const u of arch.excluded) set.add(uniformUuid(u));
+    for (const u of arch.excluded) set.add(uniform(u));
   }
   return set;
 }
 
 /**
  * Remove base-class features already on the actor that an active archetype
- * excludes — the "removed if present" half. Level-up prevention (the flash-free
- * half) is handled by the class-level-change wrapper below. Matches items by the
+ * excludes. PF1 is kept from granting them on level-up in the first place (PF1's
+ * leveled grants, below). Matches items by the
  * compendium source the system stamps on class-association grants.
  */
 async function enforceArchetypes(actor) {
@@ -663,13 +733,13 @@ async function enforceArchetypes(actor) {
 
   const toDelete = actor.items
     .filter((it) => {
-      // Never delete our own grants — they're owned by reconcileParent's ledger.
+      // Never delete our own grants: they're owned by reconcileParent's ledger.
       // A replacement feature (e.g. duplicated from the base it supersedes) can
       // share the base's compendiumSource, so without this guard enforcement and
-      // the grant would fight each other every pass (create → delete → recreate).
+      // the grant would fight each other every pass (create, delete, recreate).
       if (it.getFlag(MODULE_ID, GRANT_PARENT)) return false;
       const src = it._stats?.compendiumSource;
-      return src && excluded.has(uniformUuid(src));
+      return src && excluded.has(uniform(src));
     })
     .map((it) => it.id);
 
@@ -724,7 +794,7 @@ async function settleArchetypeLinks(actor) {
     const have = new Set(kept.map(linkTargetId));
     const added = [...want].filter((id) => !have.has(id));
     if (!added.length && kept.length === links.length) continue;
-    for (const id of added) kept.push({ uuid: actor.items.get(id).getRelativeUUID(actor) });
+    for (const id of added) kept.push({ uuid: foundry.utils.buildRelativeUuid(actor.items.get(id), actor) });
     updates.push({ _id: cls.id, "system.links.children": kept });
   }
 
@@ -767,6 +837,10 @@ function classTeardown(actor, cls) {
     ? actor.items.filter((it) => isArchetype(it) && getAssociatedClass(it) === tag).map((it) => it.id)
     : [];
   const bySystem = childClosure(actor, [...children, ...assoc]);
+  // PF1 deletes every profile of a casting class, a feature's grant among them.
+  if (cls.system?.casting?.type) {
+    for (const p of profilesOf(actor)) if (p.system.class === tag) bySystem.add(p.id);
+  }
 
   // Everything related: through child links and ledgers.
   const seeds = new Set([...children, ...assoc, ...archetypes]);
@@ -808,8 +882,7 @@ function endTeardown(actor) {
   clearTimeout(t.timer);
   teardowns.delete(actor.id);
   // A run that stood down mid-pass picks this up from its own finally.
-  if (busy.has(actor.id)) rerun.set(actor.id, t.userId);
-  else reconcileActor(actor, { userId: t.userId });
+  requestReconcile(actor, t.userId);
 }
 
 /**
@@ -819,7 +892,7 @@ function endTeardown(actor) {
  */
 async function beginTeardown(actor, cls, userId) {
   const { expected, sweep } = classTeardown(actor, cls);
-  if (!expected.size) return;
+  if (!expected.size) return requestReconcile(actor, userId);
   const prior = teardowns.get(actor.id);
   if (prior) {
     clearTimeout(prior.timer);
@@ -845,11 +918,11 @@ async function beginTeardown(actor, cls, userId) {
 
 /** Whether an item hosts any Enhanced Links configuration. */
 function isConfiguredParent(item) {
+  if (item.type === "skill" || item.type === "spellcasting") return false;
   if (hasSpellcasting(item)) return true;
   if (slotsOf(item).length) return true;
   if (hasGatedSupplements(item)) return true;
-  const cf = item.getFlag(MODULE_ID, "classFeatures");
-  if (Array.isArray(cf) && cf.length) return true;
+  if (ownedRows(item).length) return true;
   const ss = item.getFlag(MODULE_ID, "spellSupplements");
   if (Array.isArray(ss?.items) && ss.items.length > 0) return true;
   const arch = item.getFlag(MODULE_ID, "archetype");
@@ -861,7 +934,7 @@ function hasLedger(item) {
   return Object.keys(item.getFlag(MODULE_ID, GRANTED) ?? {}).length > 0;
 }
 
-/** The tail id of a link's (possibly relative) target uuid, e.g. ".Item.abc" → "abc". */
+/** The tail id of a link's (possibly relative) target uuid, e.g. ".Item.abc" gives "abc". */
 function linkTargetId(link) {
   return typeof link?.uuid === "string" ? link.uuid.split(".").pop() : null;
 }
@@ -877,12 +950,14 @@ const recSources = (rec) => [rec.source, ...(rec.also ?? [])];
 
 /** Whether an item is an engine-made spell-like spell. */
 function isEngineSpelllike(item) {
-  return item.type === "spell" && !!item.getFlag(MODULE_ID, GRANT_SOURCE) && item.system?.spellbook === "spelllike";
+  if (item.type !== "spell" || !item.getFlag(MODULE_ID, GRANT_SOURCE)) return false;
+  const id = item.system.profile;
+  return SPELLLIKE_IDS.includes(id) || id === spelllikeId(item.actor);
 }
 
 /** An existing unpooled engine spell-like spell from this source, for a stacking grant. */
 function findStack(actor, source) {
-  const target = uniformUuid(source);
+  const target = uniform(source);
   return (
     actor.items.find(
       (it) =>
@@ -890,7 +965,7 @@ function findStack(actor, source) {
         !it.getFlag(MODULE_ID, POOL) &&
         !it.getFlag(MODULE_ID, SCRIPTED) &&
         !cascading.has(it.id) &&
-        uniformUuid(it.getFlag(MODULE_ID, GRANT_SOURCE)) === target
+        uniform(it.getFlag(MODULE_ID, GRANT_SOURCE)) === target
     ) ?? null
   );
 }
@@ -944,7 +1019,7 @@ async function reconcileParent(actor, parent, resolve) {
           d.met &&
           (rec.pool ?? "") === (d.pool ?? "") &&
           (rec.grantAs ?? "") === (d.grantAs ?? "") &&
-          (d.book === undefined || stillPresent.system?.spellbook === d.book)
+          (d.book === undefined || stillPresent.system.profile === d.book)
         );
       });
       if (keep.length) {
@@ -992,20 +1067,20 @@ async function reconcileParent(actor, parent, resolve) {
   const already = new Set(Object.values(ledger).flatMap(recSources));
   const toCreate = desired.filter((d) => d.met && !already.has(d.source));
   if (toCreate.length) {
-    if (toCreate.some((d) => d.needsSpelllikeBook)) await ensureSpelllikeBook(actor);
+    if (toCreate.some((d) => d.needsSpelllikeBook)) await ensureSpelllikeProfile(actor);
 
     // Reference an item instead of creating it; a second row of this parent that
     // resolves to the same item joins the first record.
-    const reference = (item, d) => {
+    const reference = (item, d, { scripts = true } = {}) => {
       const rec = ledger[item.id];
       if (rec) rec.also = [...(rec.also ?? []), d.source];
       else ledger[item.id] = ledgerRecord(d);
       // A pick belongs to its slot even when the item was already on the actor.
       if (d.kind === "selection") {
         const links = editChildLinks();
-        if (!links.some((l) => linkTargetId(l) === item.id)) links.push({ uuid: item.getRelativeUUID(actor) });
+        if (!links.some((l) => linkTargetId(l) === item.id)) links.push({ uuid: foundry.utils.buildRelativeUuid(item, actor) });
       }
-      fresh.push([item, d]);
+      if (scripts) fresh.push([item, d]);
       changed = true;
     };
 
@@ -1020,6 +1095,13 @@ async function reconcileParent(actor, parent, resolve) {
       if (stack) {
         ledger[stack.id] = ledgerRecord(d);
         changed = true;
+        continue;
+      }
+      // PF1 granted this row before it was the engine's: record that item. It stays PF1's
+      // to remove, and arrived long ago, so no create scripts.
+      const associated = d.kind === "classFeature" ? findAssociated(actor, parent, d.source) : null;
+      if (associated) {
+        reference(associated, d, { scripts: false });
         continue;
       }
       const built = await d.build();
@@ -1056,11 +1138,11 @@ async function reconcileParent(actor, parent, resolve) {
       // positional pairing then runs one row's create scripts on another row's item.
       const bySource = new Map();
       for (const item of created) {
-        const key = uniformUuid(item.getFlag(MODULE_ID, GRANT_SOURCE));
+        const key = uniform(item.getFlag(MODULE_ID, GRANT_SOURCE));
         bySource.set(key, [...(bySource.get(key) ?? []), item]);
       }
       for (let i = 0; i < meta.length; i++) {
-        const item = bySource.get(uniformUuid(meta[i].source))?.shift();
+        const item = bySource.get(uniform(meta[i].source))?.shift();
         if (!item) {
           console.warn(LOG, "grant was not created (vetoed?):", meta[i].source);
           continue;
@@ -1069,22 +1151,17 @@ async function reconcileParent(actor, parent, resolve) {
         fresh.push([item, meta[i]]);
         for (const d of joiners[i]) reference(item, d);
         // Link every grant as a child of the parent (actor-relative uuid, name
-        // omitted — same shape the system writes for a "children" link) so the
+        // omitted, the same shape the system writes for a "children" link) so the
         // system's delete cascade owns teardown on parent removal.
-        editChildLinks().push({ uuid: item.getRelativeUUID(actor) });
+        editChildLinks().push({ uuid: foundry.utils.buildRelativeUuid(item, actor) });
       }
       changed = true;
     }
   }
 
   if (changed) {
-    // Flags merge on update, so a dropped entry needs an explicit deletion key or
-    // it survives in the database and is found again on every later pass.
-    const written = { ...ledger };
-    for (const itemId of Object.keys(parent.getFlag(MODULE_ID, GRANTED) ?? {})) {
-      if (!(itemId in ledger)) written[`-=${itemId}`] = null;
-    }
-    const update = { [`flags.${MODULE_ID}.${GRANTED}`]: written };
+    // Replaced whole: a merge would keep the entries that were dropped.
+    const update = { [`flags.${MODULE_ID}.${GRANTED}`]: _replace(ledger) };
     if (childLinks !== null) update["system.links.children"] = childLinks;
     await parent.update(update, { render: false });
   }
@@ -1105,8 +1182,8 @@ async function reconcileParent(actor, parent, resolve) {
  */
 function contributedPerDay(parent, rec) {
   if (rec.kind === "selection") return pickPerDay(parent, rec.row, rec.source);
-  const target = uniformUuid(rec.source);
-  const entry = getSpellSupplements(parent).items.find((e) => uniformUuid(e.uuid) === target);
+  const target = uniform(rec.source);
+  const entry = getSpellSupplements(parent).items.find((e) => uniform(e.uuid) === target);
   const uses = entry ? resolvePerDay(parent, entry.perDay) : null;
   return uses ? (uses.atWill ? 0 : uses.n) : null;
 }
@@ -1132,6 +1209,7 @@ async function settleSpelllike(actor) {
   const linkEdits = new Map(); // parent id -> edited children array
   const childLinksOf = (p) =>
     linkEdits.get(p.id) ?? foundry.utils.deepClone(p.toObject().system?.links?.children ?? []);
+  let profileId = null; // of the spell-like abilities profile, once one is needed
 
   for (const spell of actor.items) {
     if (!isEngineSpelllike(spell)) continue;
@@ -1157,6 +1235,9 @@ async function settleSpelllike(actor) {
     if (!counted) continue;
 
     const update = {};
+    // The profile it was in can be gone, or replaced by one with another identifier.
+    profileId ??= (await ensureSpelllikeProfile(actor))?.system.identifier;
+    if (profileId && spell.system.profile !== profileId) update["system.profile"] = profileId;
     const wasAtWill = !!spell.system.atWill;
     const oldMax = spell.system.preparation?.max ?? 0;
     const oldValue = spell.system.preparation?.value ?? 0;
@@ -1175,7 +1256,7 @@ async function settleSpelllike(actor) {
     const poolKey = only?.rec.pool ? `${only.parent.id}:${only.rec.pool}` : null;
     if ((spell.getFlag(MODULE_ID, POOL) ?? null) !== poolKey) {
       if (poolKey) update[`flags.${MODULE_ID}.${POOL}`] = poolKey;
-      else update[`flags.${MODULE_ID}.-=${POOL}`] = null;
+      else update[`flags.${MODULE_ID}.${POOL}`] = _del;
     }
     if (Object.keys(update).length) updates.push({ _id: spell.id, ...update });
 
@@ -1185,7 +1266,7 @@ async function settleSpelllike(actor) {
       const links = childLinksOf(parent);
       const linked = links.some((l) => linkTargetId(l) === spell.id);
       if (parent === only?.parent && !linked) {
-        links.push({ uuid: spell.getRelativeUUID(actor) });
+        links.push({ uuid: foundry.utils.buildRelativeUuid(spell, actor) });
         linkEdits.set(parent.id, links);
       } else if (parent !== only?.parent && linked) {
         linkEdits.set(
@@ -1242,7 +1323,7 @@ async function settleShared(actor) {
       const links = childLinksOf(p);
       const linked = links.some((l) => linkTargetId(l) === item.id);
       if (p.id === only && !linked) {
-        links.push({ uuid: item.getRelativeUUID(actor) });
+        links.push({ uuid: foundry.utils.buildRelativeUuid(item, actor) });
         linkEdits.set(p.id, links);
       } else if (!only && linked) {
         // Shared: nobody's child, so no one parent's delete cascade takes it.
@@ -1274,9 +1355,11 @@ async function settleShared(actor) {
  */
 async function reconcileActor(actor, { userId = null, force = false } = {}) {
   if (!(actor instanceof Actor) || !game.ready) return;
-  // Paused for uninstall, the engine runs only when the uninstall menu asks it to.
+  // Never on data not yet converted, even when asked: it would remove what older rows granted.
+  if (!isConverted()) return;
+  // Paused, the engine runs only when asked directly, as the uninstall menu does.
   if (!force && (isDormant() || !mayReconcile(actor, userId))) return;
-  if (busy.has(actor.id) || teardowns.has(actor.id)) return;
+  if (busy.has(actor.id) || standingDown(actor)) return;
 
   busy.add(actor.id);
   let dirty = false;
@@ -1284,24 +1367,24 @@ async function reconcileActor(actor, { userId = null, force = false } = {}) {
   const resolve = makeSourceCache();
   try {
     for (let pass = 0; pass < MAX_PASSES; pass++) {
-      // A class deletion began mid-run; its own end reconciles.
-      if (teardowns.has(actor.id)) return;
+      // A class deletion or level change began mid-run; its own end reconciles.
+      if (standingDown(actor)) return;
       let changed = false;
       // Remove archetype-excluded base features first, so a replacement grant is
-      // never created while the base it supersedes is still on the actor — that
+      // never created while the base it supersedes is still on the actor: that
       // overlap is what trips the system's duplicate-identifier check during prep.
       if (await enforceArchetypes(actor)) changed = true;
       if (await settleArchetypeLinks(actor)) changed = true;
       // A ledger with no config left still has grants to tear down.
       for (const parent of actor.items.filter((it) => isConfiguredParent(it) || hasLedger(it))) {
-        if (teardowns.has(actor.id)) return;
+        if (standingDown(actor)) return;
         if (cascading.has(parent.id) || !actor.items.has(parent.id)) continue;
         if (await reconcileParent(actor, parent, resolve)) changed = true;
       }
       if (await settleSpelllike(actor)) changed = true;
       if (await settleShared(actor)) changed = true;
       if (await settleKnownBonus(actor)) changed = true;
-      // Spellcasting terms, targets and the choice action. DESIGN.md § Feature 6.
+      // Granted and modified profiles, targets and the choice action. DESIGN.md § Feature 6.
       if (await reconcileSpellcasting(actor)) changed = true;
       // What follows from the picks: the Choose action, counts, the description
       // line, and where a filled feature sits. DESIGN.md § Feature 7.
@@ -1311,7 +1394,7 @@ async function reconcileActor(actor, { userId = null, force = false } = {}) {
       if (changed) dirty = true;
       if (!changed) return;
       if (pass === MAX_PASSES - 1) {
-        console.warn(LOG, "reconcile hit the pass cap on", actor.name, "— check for a link cycle.");
+        console.warn(LOG, "reconcile hit the pass cap on", actor.name, "(check for a link cycle)");
       }
     }
   } catch (err) {
@@ -1320,7 +1403,7 @@ async function reconcileActor(actor, { userId = null, force = false } = {}) {
     busy.delete(actor.id);
     // All engine CRUD runs render:false to avoid flashing mid-churn; re-render the
     // actor's open sheets once at the end so grants appear without a reopen.
-    if (dirty) actor.render(false);
+    if (dirty) actor.render();
     if (rerun.has(actor.id)) {
       const by = rerun.get(actor.id);
       rerun.delete(actor.id);
@@ -1331,12 +1414,12 @@ async function reconcileActor(actor, { userId = null, force = false } = {}) {
 
 /**
  * Re-create the base-class features a just-removed archetype was suppressing.
- * Called from the delete hook, where the archetype item is already off the actor —
+ * Called from the delete hook, where the archetype item is already off the actor,
  * so its own exclusions no longer count. A base feature returns only if (a) its
  * class is still on the actor, (b) no OTHER active archetype still replaces it,
  * (c) the class level meets the association's level (higher ones return on the next
  * normal level-up), and (d) it isn't somehow already present. Restored features are
- * plain class associations — no engine flags — so they behave exactly like the ones
+ * plain class associations, without engine flags, so they behave exactly like the ones
  * the system grants on level-up, and a future archetype can exclude them again.
  */
 async function restoreReplacedFeatures(actor, item) {
@@ -1346,23 +1429,25 @@ async function restoreReplacedFeatures(actor, item) {
   const tag = getAssociatedClass(item);
   const clsId = tag ? actor.classes?.[tag]?._id : null;
   const cls = clsId ? actor.items.get(clsId) : null;
-  if (!cls) return; // class gone — nothing to restore onto
+  if (!cls) return; // class gone, nothing to restore onto
 
   const clvl = classLevel(actor, tag);
   const stillExcluded = collectExcludedForClass(actor, tag); // other active archetypes
-  const assoc = new Map((cls.system?.links?.classAssociations ?? []).map((a) => [uniformUuid(a.uuid), a]));
+  // Rows the engine grants come back in the reconcile that follows.
+  const engines = new Set(ownedRows(cls).map((r) => uniform(r.uuid)));
+  const rows = new Map(leveledRows(cls).map((r) => [uniform(r.uuid), r]));
 
   const data = [];
   const levels = [];
   for (const rawUuid of arch.excluded) {
-    const u = uniformUuid(rawUuid);
+    const u = uniform(rawUuid);
     if (stillExcluded.has(u)) continue; // still replaced by another archetype
-    const a = assoc.get(u);
-    if (!a) continue; // not a current association of this class (config drift)
-    const level = Number.isFinite(a.level) ? a.level : 1;
+    const row = rows.get(u);
+    if (!row || engines.has(u)) continue; // no longer a row of this class, or not PF1's
+    const { level } = row;
     if (clvl < level) continue; // not yet earned; level-up will grant it
-    if (actor.items.some((it) => uniformUuid(it._stats?.compendiumSource) === u)) continue; // already present
-    const built = await buildFromSource(a.uuid);
+    if (actor.items.some((it) => uniform(it._stats?.compendiumSource) === u)) continue; // already present
+    const built = await buildFromSource(row.uuid);
     if (!built) continue;
     foundry.utils.setProperty(built.data, "system.class", tag);
     data.push(built.data);
@@ -1382,12 +1467,8 @@ async function restoreReplacedFeatures(actor, item) {
   } finally {
     busy.delete(actor.id);
   }
-  actor.render(false);
+  actor.render();
 }
-
-// ─── Triggers ───────────────────────────────────────────────────────────────────
-
-const SOCKET = `module.${MODULE_ID}`;
 
 /** Reconcile now, or once the run in progress for the actor ends. */
 function requestReconcile(actor, userId) {
@@ -1395,87 +1476,131 @@ function requestReconcile(actor, userId) {
   else reconcileActor(actor, { userId });
 }
 
-/** A player's client asking the primary GM to reconcile an actor. */
-function onSocket(msg) {
-  if (msg?.action !== "reconcile" || !isPrimaryGM()) return;
-  const actor = fromUuidSync(msg.actorUuid);
-  if (actor instanceof Actor) requestReconcile(actor, msg.userId);
-}
+// ─── PF1's leveled grants ───────────────────────────────────────────────────────
 
-Hooks.once("ready", () => {
-  registerLevelUpFilter();
-  game.socket.on(SOCKET, onSocket);
-  console.log(LOG, "engine ready");
-});
-
-/**
- * Hard prevention of archetype-replaced features on level-up: wrap the class's
- * _onLevelChange so excluded associations are hidden for the duration of the
- * grant, meaning the system never creates them (no flash). Requires lib-wrapper;
- * without it we degrade to the reconcile sweep, which removes them just after.
- */
-function registerLevelUpFilter() {
-  if (!game.modules.get("lib-wrapper")?.active) {
-    console.warn(LOG, "lib-wrapper inactive — replaced features are removed reactively instead of blocked.");
-    return;
-  }
-
+// PF1 fires no hook before it grants leveled rows, hence the wraps.
+Hooks.once("setup", () => {
+  // A class: hide the rows an archetype replaces and those the engine grants. PF1 reads the
+  // rows before its first await, so hiding them for the length of the call is enough.
   libWrapper.register(
     MODULE_ID,
-    "CONFIG.Item.documentClasses.class.prototype._onLevelChange",
-    async function (wrapped, ...args) {
-      const excluded = collectExcludedForClass(this.actor, this.system?.tag);
-      const original = this.system?.links?.classAssociations;
-      if (!excluded.size || !Array.isArray(original)) return wrapped(...args);
-
-      // Temporarily hide excluded associations so the system won't grant them.
-      this.system.links.classAssociations = original.filter((a) => !excluded.has(uniformUuid(a.uuid)));
+    "pf1.models.item.ClassModel.prototype._onLevelChange",
+    function (wrapped, ...args) {
+      const { links } = this;
+      const actor = this.parent?.actor;
+      if (!actor || !links || isDormant()) return wrapped(...args);
+      const hidden = hiddenSources(actor, this.parent);
+      if (!hidden.size) return wrapped(...args);
+      const { supplements } = links;
+      links.supplements = supplements.filter((s) => !s.level || !hidden.has(uniform(s.uuid)));
       try {
-        return await wrapped(...args);
+        return wrapped(...args);
       } finally {
-        this.system.links.classAssociations = original;
+        links.supplements = supplements;
       }
     },
     "WRAPPER"
   );
-  console.log(LOG, "level-up filter registered");
-}
 
-// Class level or HD changed (racial HD is a class item too, so HD gates ride this).
-// The system fires this only on the client that changed the level, after its
-// associations are added or removed; a player's client hands the run to the GM.
-Hooks.on("pf1ClassLevelChange", (actor) => {
-  if (!(actor instanceof Actor)) return;
-  const userId = game.user.id;
-  if (mayReconcile(actor, userId)) requestReconcile(actor, userId);
-  else if (game.users.activeGM) game.socket.emit(SOCKET, { action: "reconcile", actorUuid: actor.uuid, userId });
+  // A feature: the engine grants its rows. PF1 still removes what it granted itself while
+  // this module was off.
+  libWrapper.register(
+    MODULE_ID,
+    "pf1.models.item.FeatModel.prototype._onLevelChange",
+    async function (wrapped, current = 0, next = 0, ...args) {
+      if (!isDormant() && (next > current || !associationsOf(this.parent).length)) return;
+      return wrapped(current, next, ...args);
+    },
+    "MIXED"
+  );
+
+  // The level-up window lists the rows of the new level: drop the ones that won't be granted.
+  libWrapper.register(
+    MODULE_ID,
+    "pf1.applications.LevelUpForm.prototype._prepareAssociations",
+    async function (wrapped, ...args) {
+      const result = await wrapped(...args);
+      if (!isDormant()) filterLevelUp(this);
+      return result;
+    },
+    "WRAPPER"
+  );
 });
 
+function filterLevelUp(app) {
+  const { actor, item: cls } = app;
+  const { newFeatures } = app.levelUp;
+  const excluded = collectExcludedForClass(actor, cls.system.tag);
+  const stats = statsOf(actor);
+  const prune = (entries, parent) =>
+    entries.filter((entry) => {
+      const prereq = prereqOf(parent, entry.uuid);
+      if (prereq && !meets(prereq, stats)) return false;
+      entry.children = prune(entry.children, entry.item);
+      return true;
+    });
+  newFeatures.class = prune(newFeatures.class ?? [], cls).filter((entry) => !excluded.has(uniform(entry.uuid)));
+  for (const entry of newFeatures.other ?? []) entry.children = prune(entry.children, entry.item);
+}
+
+// ─── Triggers ───────────────────────────────────────────────────────────────────
+
+// Changes to a spellcasting profile that move no gate: spending slots, and its text.
+const NO_GATE = /^(levels\.\d+\.value|spellPoints\.(value|offset)|description\..*)$/;
+const castingChanged = (changed) =>
+  Object.keys(foundry.utils.flattenObject(changed.system ?? {})).some((key) => !NO_GATE.test(key));
+
+/** Whether a profile is one the engine itself makes. */
+const isEngineProfile = (item) => !!grantedBy(item) || SPELLLIKE_IDS.includes(item.system.identifier);
+
+/** Whether an item arriving or leaving can move a gate just by being there. */
+const movesGates = (item, actor) =>
+  item.type === "class" ||
+  item.type === "spellcasting" ||
+  (item.type === "skill" ? actor.items.some(hasGatedSupplements) : actor.items.some(hasFeatureGates));
+
 // A configured parent was added (mid-campaign drop, or ungated grants on arrival),
-// an archetype or a class it can be linked under, or any item a feature gate may name.
+// an archetype or a class it can be linked under, or anything a gate reads.
 Hooks.on("createItem", (item, options, userId) => {
   const actor = item.actor;
   if (!(actor instanceof Actor)) return;
-  const featureGate = actor.items.some(hasFeatureGates);
+  if (item.type === "class") beginLeveling(actor, item, 0, item.system.level ?? 0, userId);
+  const gates = movesGates(item, actor);
   if (busy.has(actor.id)) {
-    // The running reconcile sees its own creations; another user's lands after it.
-    if (featureGate && userId !== game.user.id) rerun.set(actor.id, userId);
+    // The running reconcile sees its own creations; another user's, or a profile PF1 made
+    // for a class, lands after it.
+    const foreign = userId !== game.user.id || (item.type === "spellcasting" && !isEngineProfile(item));
+    if (gates && foreign) rerun.set(actor.id, userId);
     return;
   }
-  const linksArchetype =
-    isArchetype(item) || (item.type === "class" && actor.items.some((it) => isArchetype(it)));
-  if (isConfiguredParent(item) || linksArchetype || featureGate) reconcileActor(actor, { userId });
+  if (gates || isConfiguredParent(item) || isArchetype(item)) reconcileActor(actor, { userId });
 });
 
 // Config edited on an item already on the actor (levels, mode, gating, entries).
 Hooks.on("updateItem", (item, changed, options, userId) => {
   const actor = item.actor;
   if (!(actor instanceof Actor)) return;
+  if (item.type === "class") {
+    if (foundry.utils.hasProperty(changed, "flags.pf1.links.classAssociations")) leveled(actor, { grantsOf: item.id });
+    // Racial Hit Dice are a class too, so Hit Dice gates ride this.
+    if (changed.system?.level !== undefined) {
+      beginLeveling(actor, item, options.pf1?.item?.[item.id]?.level ?? 0, item.system.level ?? 0, userId);
+      return requestReconcile(actor, userId);
+    }
+  }
+  if (item.type === "skill") {
+    if (changed.system?.rank !== undefined && actor.items.some(hasGatedSupplements)) requestReconcile(actor, userId);
+    return;
+  }
+  // A profile's type, progression and class all move which spell levels it can cast.
+  if (item.type === "spellcasting") {
+    if (!busy.has(actor.id) && castingChanged(changed)) reconcileActor(actor, { userId });
+    return;
+  }
   // A user's choices; the engine never writes a chosen book or a boolean flag.
   const userChoice =
     foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${PICKS_FLAG}`) ||
-    foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${BOOK_FLAG}`) ||
-    foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.-=${BOOK_FLAG}`);
+    foundry.utils.hasProperty(changed, `flags.${MODULE_ID}.${BOOK_FLAG}`);
   // Gates on a boolean flag of the item. DESIGN.md § Flag gate.
   const flagGate =
     foundry.utils.hasProperty(changed, "system.flags.boolean") && !!getSpellSupplements(item).requireFlag;
@@ -1487,10 +1612,10 @@ Hooks.on("updateItem", (item, changed, options, userId) => {
     if (userChoice || flagGate || activeGate) rerun.set(actor.id, userId);
     return;
   }
-  // The associated class is what every class-tied link and Advance row keys on.
-  // A Supplements row added or removed on a parent with gated rows or grants (§ Feature 9).
+  // A Supplements row was added, removed or given a level.
   const supplementRows =
-    foundry.utils.hasProperty(changed, "system.links.supplements") && (hasGatedSupplements(item) || hasLedger(item));
+    foundry.utils.hasProperty(changed, "system.links.supplements") && (isConfiguredParent(item) || hasLedger(item));
+  // The associated class is what every class-tied link and Advance row keys on.
   if (
     foundry.utils.hasProperty(changed, `flags.${MODULE_ID}`) ||
     foundry.utils.hasProperty(changed, "system.class") ||
@@ -1498,22 +1623,6 @@ Hooks.on("updateItem", (item, changed, options, userId) => {
     activeGate ||
     supplementRows
   ) {
-    reconcileActor(actor, { userId });
-  }
-});
-
-// A spellbook was reconfigured. Caster type, preparation mode, the auto-CL formula
-// and `inUse` all move which spell levels a book can cast, and none of them touch a
-// class item — so pf1ClassLevelChange never fires for them. Filtered tightly to the
-// spells block; reconcile is idempotent, so a redundant pass costs only a scan.
-// (A caster level changed purely by an ItemChange is derived during prep and issues
-// no actor update, so it is not covered here — the next real event catches it.)
-Hooks.on("updateActor", (actor, changed, options, userId) => {
-  if (busy.has(actor.id)) return;
-  if (foundry.utils.hasProperty(changed, "system.attributes.spells")) reconcileActor(actor, { userId });
-  // Skill ranks gate supplements (§ Feature 9). BAB and HD move with class levels,
-  // which pf1ClassLevelChange already covers.
-  else if (foundry.utils.hasProperty(changed, "system.skills") && actor.items.some(hasGatedSupplements)) {
     reconcileActor(actor, { userId });
   }
 });
@@ -1531,7 +1640,8 @@ Hooks.on("deleteItem", async (item, options, userId) => {
   const t = teardowns.get(actor.id);
   if (t?.ids.delete(item.id) && !t.ids.size) endTeardown(actor);
   if (item.type === "class" && !isDormant()) beginTeardown(actor, item, userId);
-  if (teardowns.has(actor.id)) return;
+  leveled(actor, { deleted: item.id });
+  if (teardowns.has(actor.id) || item.type === "class") return;
 
   // A removed parent's children are the system cascade's to delete. Noted first, on
   // every path: a reconcile already running must leave them alone too, or it writes
@@ -1542,26 +1652,25 @@ Hooks.on("deleteItem", async (item, options, userId) => {
     for (const id of ids) cascading.add(id);
     setTimeout(() => ids.forEach((id) => cascading.delete(id)), CASCADE_MS);
   }
-  if (isDormant() || !mayReconcile(actor, userId) || busy.has(actor.id)) return;
-
-  // Restore base features a removed archetype was suppressing.
-  await restoreReplacedFeatures(actor, item);
-
-  // The cascade takes the removed parent's own children, but a spell-like spell it
-  // shared with other parents must lose its contribution.
-  if (removedParent) {
-    reconcileActor(actor, { userId });
+  if (isDormant() || !mayReconcile(actor, userId)) return;
+  if (busy.has(actor.id)) {
+    if (item.type === "spellcasting" && !isEngineProfile(item)) rerun.set(actor.id, userId);
     return;
   }
 
-  // A removed feature's spellcasting terms come back out of the books it advanced.
-  if (hasSpellcastingLedger(actor, item.id)) return void reconcileActor(actor, { userId });
+  // Restore base features a removed archetype was suppressing.
+  const archetype = isArchetype(item);
+  if (archetype) await restoreReplacedFeatures(actor, item);
 
-  // A feature gate may have named it (§ Feature 9).
-  if (actor.items.some(hasFeatureGates)) return void reconcileActor(actor, { userId });
+  // An archetype's customized rows come back; a spell-like spell the removed parent shared
+  // loses its contribution; a profile it granted or modified is put right; and a gate may
+  // have read the item.
+  if (archetype || removedParent || hasSpellcasting(item) || movesGates(item, actor)) {
+    return void reconcileActor(actor, { userId });
+  }
 
-  // A grant hand-deleted while its parent still lives → re-heal (the gate may still
-  // be met). If the parent is gone this was cascade teardown — nothing to do.
+  // A grant hand-deleted while its parent still lives re-heals (the gate may still
+  // be met). If the parent is gone this was cascade teardown: nothing to do.
   const parentId = item.getFlag(MODULE_ID, GRANT_PARENT);
   if (parentId && actor.items.get(parentId)) reconcileActor(actor, { userId });
 });
@@ -1590,7 +1699,6 @@ Hooks.on("updateItem", (item, changed, options, userId) => {
     .catch((err) => console.error(LOG, "pool sync failed on", actor.name, err));
 });
 
-// Expose for console debugging alongside the Phase 1 accessors.
 /**
  * Reconcile an actor on this client now, whoever the primary GM is and whether or
  * not the module is paused, and resolve once it has settled. For the uninstall menu
@@ -1598,7 +1706,7 @@ Hooks.on("updateItem", (item, changed, options, userId) => {
  */
 export async function reconcileForced(actor) {
   const idle = async () => {
-    while (busy.has(actor.id)) await new Promise((resolve) => setTimeout(resolve, 50));
+    while (busy.has(actor.id) || standingDown(actor)) await new Promise((resolve) => setTimeout(resolve, 50));
   };
   // A run already under way would make this one return at once.
   await idle();

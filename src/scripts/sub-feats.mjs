@@ -27,7 +27,7 @@ Hooks.once("init", () => {
 
     prepareChoices() {
       this.choices = new foundry.utils.Collection([
-        [SHOW, { key: SHOW, label: game.i18n.localize("PF1EL.Browser.ShowSubFeats") }],
+        [SHOW, { key: SHOW, label: _loc("PF1EL.Browser.ShowSubFeats") }],
       ]);
     }
 
@@ -45,8 +45,8 @@ Hooks.once("init", () => {
 
     applyFilter(entry) {
       if (this.choices?.get(SHOW)?.active) return true;
-      const tags = entry.system?.tags;
-      if (!Array.isArray(tags) || !tags.includes(SUB_FEAT_TAG)) return true;
+      // An index entry holds an array; one read off a document holds a Set.
+      if (![...(entry.system?.tags ?? [])].includes(SUB_FEAT_TAG)) return true;
       // Asking for the tag by name shows them too.
       const tagFilter = this.compendiumBrowser?.filters?.find((f) => f instanceof common.TagFilter);
       return !!tagFilter?.choices?.get(SUB_FEAT_TAG)?.active;

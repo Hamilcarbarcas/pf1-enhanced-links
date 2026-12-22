@@ -1,7 +1,7 @@
 {
   "id": "pf1-enhanced-links",
   "title": "PF1 Enhanced Links",
-  "description": "Extends class associations and supplements: grant class-associated feature chains and route linked spells into the right spellbook, all gated by class level or Hit Dice.",
+  "description": "Extends supplements and class associations: archetypes, linked spells sent to the right spellbook, features that grant or advance spellcasting, selections and prerequisites, gated by class level or Hit Dice.",
   "authors": [
     {
       "name": "Hamilcarbarcas",
@@ -10,14 +10,17 @@
   ],
   "version": "0.0.0",
   "compatibility": {
-    "minimum": "13",
-    "verified": "13"
+    "minimum": "14",
+    "verified": "14.371"
   },
   "relationships": {
     "systems": [
       {
         "id": "pf1",
-        "type": "system"
+        "type": "system",
+        "compatibility": {
+          "minimum": "12.0"
+        }
       }
     ],
     "requires": [
@@ -34,7 +37,6 @@
       }
     ]
   },
-  "socket": true,
   "esmodules": [
     "src/scripts/enhanced-links.mjs",
     "src/scripts/engine.mjs",
@@ -46,7 +48,8 @@
     "src/scripts/selections-sheet.mjs",
     "src/scripts/selections-sources.mjs",
     "src/scripts/selections-picker.mjs",
-    "src/scripts/uninstall.mjs"
+    "src/scripts/uninstall.mjs",
+    "src/scripts/convert.mjs"
   ],
   "styles": [
     "src/styles/enhanced-links.css",

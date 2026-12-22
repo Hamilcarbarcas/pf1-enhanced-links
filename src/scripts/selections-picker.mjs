@@ -10,6 +10,7 @@ import {
   classIsOpen,
   eligibleClasses,
   expandRow,
+  isConverted,
   isDormant,
   judgeOptions,
   openSlots,
@@ -56,7 +57,7 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
       ...options,
       // The uuid tells apart two tokens of one actor, which share item ids.
       id: `pf1el-picker-${feature.uuid.replaceAll(".", "-")}`,
-      window: { title: game.i18n.format("PF1EL.Sel.Picker.Title", { item: feature.name }) },
+      window: { title: _loc("PF1EL.Sel.Picker.Title", { item: feature.name }) },
     });
     this.#feature = feature;
   }
@@ -79,8 +80,8 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
       const spell = entry.spellLevel !== null && entry.spellLevel !== undefined;
       const level = spell ? entry.spellLevel : entry.option.minLevel ?? 0;
       let levelLabel = "";
-      if (spell) levelLabel = game.i18n.format("PF1EL.Sel.Picker.SpellLevel", { n: level });
-      else if (level) levelLabel = game.i18n.format("PF1EL.Sel.Picker.Level", { n: level });
+      if (spell) levelLabel = _loc("PF1EL.Sel.Picker.SpellLevel", { n: level });
+      else if (level) levelLabel = _loc("PF1EL.Sel.Picker.Level", { n: level });
       return {
         uuid: entry.uuid,
         name: entry.name,
@@ -99,7 +100,7 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
 
     return {
       heading: slot.row.label || feature.name,
-      remaining: game.i18n.format("PF1EL.Sel.Picker.Remaining", { n: openSlots(feature) }),
+      remaining: _loc("PF1EL.Sel.Picker.Remaining", { n: openSlots(feature) }),
       entries,
       empty: !entries.length,
       filter: this.#filter,
@@ -166,7 +167,7 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #view(event, target) {
     const doc = await fromUuid(target.closest("[data-uuid]").dataset.uuid).catch(() => null);
-    doc?.sheet?.render(true);
+    doc?.sheet?.render({ force: true });
   }
 
   /**
@@ -181,14 +182,14 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
     const row = slotsOf(feature).find((s) => s.row.id === this.#rowId)?.row;
     if (!classIsOpen(feature, row)) return "";
     const source = await fromUuid(uuid).catch(() => null);
-    // The spell-like book has no class.
+    // The spell-like profile has no class.
     if (source?.type === "spell" && row?.grantAs === GRANT_AS.spelllike) return "";
     const eligible = source ? eligibleClasses(feature.actor, source) : [];
     if (eligible.length < 2) return eligible[0]?.system?.tag ?? "";
 
-    const specifier = game.i18n.localize("TYPES.Item.class");
+    const specifier = _loc("TYPES.Item.class");
     const chosen = await pf1.utils.dialog.getItem({
-      window: { title: `${game.i18n.format("PF1.SelectSpecific", { specifier })} - ${source.name} - ${feature.actor.name}` },
+      window: { title: `${_loc("PF1.SelectSpecific", { specifier })} - ${source.name} - ${feature.actor.name}` },
       actor: feature.actor,
       items: eligible,
       selected: eligible[0].id,
@@ -210,7 +211,7 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
       await addPick(this.#feature, this.#rowId, uuid, classTag);
     } catch (err) {
       console.error(LOG, "recording a pick failed", err);
-      ui.notifications.warn(game.i18n.localize("PF1EL.Sel.Warn.PickFailed"));
+      ui.notifications.warn(_loc("PF1EL.Sel.Warn.PickFailed"));
     } finally {
       this.#saving = false;
     }
@@ -226,9 +227,9 @@ class SelectionPicker extends HandlebarsApplicationMixin(ApplicationV2) {
 export function openPicker(feature) {
   if (!feature?.actor?.isOwner) return;
   // Paused for uninstall, a pick would be recorded and never granted.
-  if (isDormant()) return void ui.notifications.warn(game.i18n.localize("PF1EL.Uninstall.Notice"));
+  if (isDormant()) return void ui.notifications.warn(_loc(isConverted() ? "PF1EL.Uninstall.Notice" : "PF1EL.Convert.Waiting"));
   if (openSlots(feature) < 1) {
-    return void ui.notifications.warn(game.i18n.format("PF1EL.Sel.Warn.NoSlots", { item: feature.name }));
+    return void ui.notifications.warn(_loc("PF1EL.Sel.Warn.NoSlots", { item: feature.name }));
   }
   let app = pickers.get(feature.uuid);
   if (!app) {

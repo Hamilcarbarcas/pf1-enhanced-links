@@ -1,8 +1,18 @@
-/* PF1 Enhanced Links — injected link sub-tabs.
- * Scoped under .enhanced-links-tab so nothing here can leak onto the system's
- * own link tabs, which share the surrounding markup. */
+/* PF1 Enhanced Links: the Spell Supplements tab and the archetype block.
+ * Scoped under .el-links so nothing here can leak onto the system's own link
+ * tabs, which share the surrounding markup. */
 
-.enhanced-links-tab .el-controls {
+.links-body > .tab.el-spells.active {
+  display: flex;
+  flex-flow: column nowrap;
+}
+
+.links-body > .tab.el-spells > .scrolling {
+  flex: 1;
+  min-height: 0;
+}
+
+.el-links .el-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -14,39 +24,39 @@
   border-radius: 4px;
 }
 
-.enhanced-links-tab .el-control {
+.el-links .el-control {
   display: flex;
   align-items: center;
   gap: 0.4rem;
 }
 
-.enhanced-links-tab .el-control > span {
+.el-links .el-control > span {
   font-weight: bold;
   white-space: nowrap;
 }
 
-.enhanced-links-tab .el-control select {
+.el-links .el-control select {
   min-width: 12em;
 }
 
-.enhanced-links-tab .el-checkbox {
+.el-links .el-checkbox {
   cursor: pointer;
 }
 
-.enhanced-links-tab .el-checkbox input {
+.el-links .el-checkbox input {
   margin: 0;
 }
 
-.enhanced-links-tab input.el-require-flag {
+.el-links input.el-require-flag {
   width: 9em;
 }
 
-.enhanced-links-tab .el-book-stale {
+.el-links .el-book-stale {
   font-style: italic;
   color: var(--color-level-warning, #a5670b);
 }
 
-.enhanced-links-tab .el-warning {
+.el-links .el-warning {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -55,27 +65,27 @@
   color: var(--color-level-warning, #a5670b);
 }
 
-.enhanced-links-tab table.item-links .extra-field {
+.el-links table.item-links .extra-field {
   text-align: center;
 }
 
-.enhanced-links-tab input.el-level,
-.enhanced-links-tab input.el-until {
+.el-links input.el-level,
+.el-links input.el-until {
   width: 3.5em;
   text-align: center;
 }
 
 /* Room for a short formula such as floor((@class.level - 1) / 2). */
-.enhanced-links-tab input.el-perday {
+.el-links input.el-perday {
   width: 8em;
 }
 
-.enhanced-links-tab select.el-pool {
+.el-links select.el-pool {
   width: 3.5em;
 }
 
-/* Per-row create scripts, left of the book icon. Also injected into the system's
- * Supplements tab, so scoped by our own class rather than .enhanced-links-tab. */
+/* Per-row create scripts, left of the book icon. Also on the system's Supplements
+ * tab, so scoped by our own class rather than .el-links. */
 table.item-links td.item-name .el-scripts {
   display: inline-flex;
   align-items: center;
@@ -153,25 +163,28 @@ table.item-links td.item-name .el-flags.active {
 }
 
 /* Archetype ("replaces class features") section */
-.enhanced-links-tab .el-archetype {
-  margin-top: 0.75rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--pf1-border-color, rgba(0, 0, 0, 0.15));
+.el-links.el-archetype {
+  margin-bottom: 0.4rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--pf1-border-color, rgba(0, 0, 0, 0.15));
 }
 
-.enhanced-links-tab .el-archetype-body {
+/* Its checklist scrolls by itself, so a long one leaves room for the links below. */
+.el-links .el-archetype-body {
+  max-height: 14rem;
+  overflow-y: auto;
   margin-top: 0.5rem;
   padding-left: 0.4rem;
 }
 
-.enhanced-links-tab .el-baseclass {
+.el-links .el-baseclass {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.35rem;
 }
 
-.enhanced-links-tab .el-baseclass-drop {
+.el-links .el-baseclass-drop {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -184,7 +197,27 @@ table.item-links td.item-name .el-flags.active {
   text-align: center;
 }
 
-.enhanced-links-tab table.el-exclusions .controls {
+.el-links .el-exclusion .item-name {
+  display: flex;
+  align-items: center;
+  padding: 2px 0.3em;
+}
+
+.el-links .el-exclusion .item-name .name {
+  flex: 1;
+  text-align: left;
+}
+
+.el-links .el-exclusion .item-name img {
+  flex: 0 0 24px;
+  margin-right: 4px;
+}
+
+.el-links .el-exclusion.broken-link .item-name {
+  text-decoration: line-through;
+}
+
+.el-links table.el-exclusions .controls {
   width: 4.5em;
   text-align: center;
 }
@@ -837,16 +870,11 @@ table.item-links td.item-name .el-prereq.active {
 
 /* "Granted by" on a child item's own sheet. */
 .pf1.sheet.item header.sheet-header li.pf1el-granted-by {
+  list-style: none;
   font-size: 0.9em;
   opacity: 0.85;
 }
 
 .pf1.sheet.item header.sheet-header li.pf1el-granted-by a {
   text-decoration: underline dotted;
-}
-
-.pf1.sheet.item header.sheet-header ul.pf1el-summary {
-  list-style: none;
-  margin: 0;
-  padding: 0;
 }

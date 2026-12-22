@@ -1,6 +1,7 @@
-/* PF1 Enhanced Links — system Supplements: de-duplication and create scripts
+/* PF1 Enhanced Links: plain supplement rows, de-duplication and create scripts
  *
- * The system's _createSupplements never checks the actor, so a second item linking
+ * Leveled rows belong to the class or the engine (engine.mjs). The system's
+ * _createSupplements never checks the actor, so a second item linking
  * the same supplement makes a second copy, which trips the duplicate-tag warnings.
  * With the setting on, a supplement the actor already has is not created again:
  * the new parent CLAIMS the existing item and runs its create scripts on it.
@@ -19,6 +20,7 @@ import { SCRIPT_TAB, runCreateScripts } from "./create-scripts.mjs";
 import { renameFor, renameFields } from "./renames.mjs";
 import { linkFlagsFor, linkFlagFields } from "./link-flags.mjs";
 import { inTeardown } from "./engine.mjs";
+import { plainRows } from "./links.mjs";
 import { heldBack } from "./supplement-prereqs.mjs";
 import "./supplement-levels.mjs"; // class rows' starting level and HP (§ Feature 12)
 import {
@@ -82,7 +84,7 @@ async function claim(actor, itemId, newAliases = [], { fresh = false, created = 
 
   const aliases = [...new Set([...(item.getFlag(MODULE_ID, ALIASES) ?? []), ...newAliases.map(uniform)])];
   const keys = new Set([...sourceKeys(item), ...aliases]);
-  const matchOf = (p) => (p.system?.links?.supplements ?? []).find((s) => keys.has(uniform(s.uuid)));
+  const matchOf = (p) => plainRows(p).find((s) => keys.has(uniform(s.uuid)));
   const linking = actor.items.filter((p) => p !== item && matchOf(p));
 
   // No record yet: an item from before this feature. Whoever has it as a child
@@ -116,9 +118,11 @@ async function claim(actor, itemId, newAliases = [], { fresh = false, created = 
       Object.assign(update, renameFields(item.toObject(), name));
       visible = true;
     }
+    let boolean = item._source.system.flags?.boolean ?? [];
     for (const p of makers) {
-      const fields = linkFlagFields(linkFlagsFor(p, SCRIPT_TAB.supplements, matchOf(p).uuid));
+      const fields = linkFlagFields(linkFlagsFor(p, SCRIPT_TAB.supplements, matchOf(p).uuid), boolean);
       if (Object.keys(fields).length) {
+        boolean = fields["system.flags.boolean"] ?? boolean;
         Object.assign(update, fields);
         visible = true;
       }
@@ -239,7 +243,7 @@ Hooks.on("deleteItem", (item, _options, userId) => {
         const parent = actor.items.get([...remaining][0]);
         if (!childIds(parent).has(it.id)) {
           const children = relinks.get(parent.id) ?? parent.toObject().system?.links?.children ?? [];
-          relinks.set(parent.id, [...children, { uuid: it.getRelativeUUID(actor) }]);
+          relinks.set(parent.id, [...children, { uuid: foundry.utils.buildRelativeUuid(it, actor) }]);
         }
       }
     }

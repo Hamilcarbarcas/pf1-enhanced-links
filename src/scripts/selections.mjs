@@ -2,8 +2,9 @@
  * DESIGN.md § Feature 7. */
 
 import { MODULE_ID, getAssociatedClass } from "./enhanced-links.mjs";
-import { dedupable, sourceKeys, uniform } from "./dedupe.mjs";
-import { SELECT_ACTION_ID, reservedActions } from "./reserved.mjs";
+import { dedupable, hasTag, sourceKeys, uniform } from "./dedupe.mjs";
+import { SELECT_ACTION_ID, reservedUpdate } from "./reserved.mjs";
+import { profilesOf } from "./profiles.mjs";
 
 export { SELECT_ACTION_ID };
 
@@ -52,6 +53,8 @@ let ownSection = null;
 
 // World setting: the engine is paused, by the Prepare for Uninstall menu.
 const DORMANT_SETTING = "dormant";
+// World setting: data from before v14 has been converted (convert.mjs).
+const CONVERTED_SETTING = "convertedV14";
 
 // World setting: where a row's tags are looked up. Edited through its own menu.
 export const SOURCES_SETTING = "selectionSources";
@@ -70,6 +73,7 @@ Hooks.once("init", () => {
   });
 
   game.settings.register(MODULE_ID, DORMANT_SETTING, { scope: "world", config: false, type: Boolean, default: false });
+  game.settings.register(MODULE_ID, CONVERTED_SETTING, { scope: "world", config: false, type: Boolean, default: false });
 
   // A category of our own for filled features, unless one is already under the key.
   // Added now so the system's own setup loop stamps and labels it; the labels are
@@ -120,11 +124,17 @@ Hooks.once("setup", () => {
   if (!game.user.isGM && game.settings.get(MODULE_ID, HIDE_SETTING)) delete sections[OWN_CATEGORY];
 });
 
+/** Whether the Prepare for Uninstall menu paused the module. */
+export const isUninstalling = () => game.settings.get(MODULE_ID, DORMANT_SETTING) === true;
+
+export const isConverted = () => game.settings.get(MODULE_ID, CONVERTED_SETTING) === true;
+export const setConverted = () => game.settings.set(MODULE_ID, CONVERTED_SETTING, true);
+
 /**
- * Whether the module is paused for uninstall: the engine then grants and moves
- * nothing, so what the Prepare for Uninstall menu took out stays out.
+ * Whether the module is paused, for uninstall (so what the menu took out stays out) or
+ * until older data is converted: the engine then grants and moves nothing.
  */
-export const isDormant = () => game.settings.get(MODULE_ID, DORMANT_SETTING) === true;
+export const isDormant = () => isUninstalling() || !isConverted();
 export const setDormant = (on) => game.settings.set(MODULE_ID, DORMANT_SETTING, on === true);
 
 // ─── Storage ────────────────────────────────────────────────────────────────────
@@ -137,7 +147,8 @@ const flagsOf = (source) => source?.flags?.[MODULE_ID] ?? {};
 const text = (value) => (typeof value === "string" ? value.trim() : "");
 const textList = (value) => (Array.isArray(value) ? [...new Set(value.map(text).filter(Boolean))] : []);
 
-export const tagsOf = (source) => textList(source?.system?.tags);
+/** A document holds its tags in a Set, a compendium index entry in an array. */
+export const tagsOf = (source) => textList([...(source?.system?.tags ?? [])]);
 
 /** A document or index entry by uuid, without loading anything. Null when it is gone. */
 export function resolveSync(uuid) {
@@ -279,7 +290,8 @@ export function pickPerDay(item, rowId, uuid) {
  */
 export function eligibleClasses(actor, data) {
   if (data?.type === "spell") return spellClasses(actor, data);
-  const names = (data?.system?.associations?.classes ?? []).map((name) => text(name).toLowerCase()).filter(Boolean);
+  // A Set on a document, an array in plain data.
+  const names = [...(data?.system?.associations?.classes ?? [])].map((name) => text(name).toLowerCase()).filter(Boolean);
   if (!names.length) return [];
   const place = (cls) => names.indexOf(text(cls.name).toLowerCase());
   const held = (actor.itemTypes?.class ?? []).filter((cls) => place(cls) >= 0);
@@ -291,8 +303,10 @@ export function eligibleClasses(actor, data) {
  * else every class with a book. DESIGN.md § Spell picks.
  */
 function spellClasses(actor, spell) {
-  const books = Object.values(actor.system?.attributes?.spells?.spellbooks ?? {});
-  const casters = (actor.itemTypes?.class ?? []).filter((cls) => cls.system?.tag && books.some((b) => b?.class === cls.system.tag));
+  const profiles = profilesOf(actor);
+  const casters = (actor.itemTypes?.class ?? []).filter(
+    (cls) => cls.system?.tag && profiles.some((p) => p.system.class === cls.system.tag)
+  );
   const learned = spell.system?.learnedAt?.class ?? {};
   const onList = casters.filter((cls) => Number.isFinite(learned[cls.system.tag]));
   return (onList.length ? onList : casters).sort((a, b) => (b.system?.level ?? 0) - (a.system?.level ?? 0));
@@ -348,7 +362,7 @@ export function resetPick(feature, rowId, index) {
 
 /** The identifier the system gives an item of this type and name, or null for a type without one. */
 function identifierOf(type, name) {
-  if (!CONFIG.Item.documentClasses[type]?.system?.hasIdentifier) return null;
+  if (!hasTag(type)) return null;
   return pf1.utils.createTag(name ?? "") || null;
 }
 
@@ -367,14 +381,14 @@ export function slotLevel(feature, row) {
 
 /**
  * The level an on-actor item was gained at, or null when nothing records one:
- * its class association, the slot that picked it, or the Class Features row
- * that made it. Read by `@item.slotLevel` (roll-data.mjs).
+ * the leveled row PF1 granted it from, the slot that picked it, or the leveled row
+ * the engine did. Read by `@item.slotLevel` (roll-data.mjs).
  */
 export function gainedLevel(feature, depth = 0) {
   const actor = feature.actor;
   if (!actor) return null;
-  for (const cls of actor.itemTypes?.class ?? []) {
-    const level = Number(cls.getFlag("pf1", "links.classAssociations")?.[feature.id]);
+  for (const parent of actor.items) {
+    const level = Number(parent.flags.pf1?.links?.classAssociations?.[feature.id]);
     if (level > 0) return level;
   }
   // Picked itself: the level of the slot that picked it.
@@ -394,7 +408,7 @@ export function gainedLevel(feature, depth = 0) {
     const tag = fromRow?.levelClass || getAssociatedClass(from.feature);
     return tag ? actor.classes?.[tag]?.level ?? 0 : actor.system?.attributes?.hd?.total ?? 0;
   }
-  // Made by a Class Features row: the level on that row.
+  // Granted by the engine: the level on its row.
   const parent = actor.items.get(flagsOf(feature)[GRANT_PARENT]);
   const threshold = Number(flagsOf(parent)[GRANTED]?.[feature.id]?.threshold);
   if (threshold > 0) return threshold;
@@ -474,10 +488,10 @@ export function judgeOptions(feature, row, entries) {
     const { option } = entry;
     const notes = [];
     if (!option.repeatable && holds(held, entry.type, entry.name, [entry.uuid, ...entry.hides])) {
-      notes.push(game.i18n.localize("PF1EL.Sel.Note.Known"));
+      notes.push(_loc("PF1EL.Sel.Note.Known"));
     }
     if (option.minLevel !== null && option.minLevel > level) {
-      notes.push(game.i18n.format("PF1EL.Sel.Note.Level", { n: option.minLevel }));
+      notes.push(_loc("PF1EL.Sel.Note.Level", { n: option.minLevel }));
     }
     const missing = [];
     for (const uuid of option.requires) {
@@ -485,10 +499,10 @@ export function judgeOptions(feature, row, entries) {
       if (!source) missing.push(uuid);
       else if (!holds(held, source.type, source.name, [uuid])) missing.push(source.name);
     }
-    if (missing.length) notes.push(game.i18n.format("PF1EL.Sel.Note.Requires", { items: missing.join(", ") }));
+    if (missing.length) notes.push(_loc("PF1EL.Sel.Note.Requires", { items: missing.join(", ") }));
     if (option.group) {
       const clash = held.find((h) => h.option.group === option.group && h.option.branch !== option.branch);
-      if (clash) notes.push(game.i18n.format("PF1EL.Sel.Note.Conflict", { item: clash.name }));
+      if (clash) notes.push(_loc("PF1EL.Sel.Note.Conflict", { item: clash.name }));
     }
     out.set(entry.uuid, notes);
   }
@@ -577,7 +591,7 @@ function noteFor(slots) {
     }
   }
   if (!links.length) return "";
-  return `<p><strong>${game.i18n.localize("PF1EL.Sel.Chosen")}:</strong> ${[...new Set(links)].join(", ")}</p>`;
+  return `<p><strong>${_loc("PF1EL.Sel.Chosen")}:</strong> ${[...new Set(links)].join(", ")}</p>`;
 }
 
 /**
@@ -615,7 +629,7 @@ export async function settleSelections(actor, { skip = new Set(), dormant = fals
     if (skip.has(item.id)) continue;
     const count = counts.get(item.id) ?? null;
     if (count !== (flagsOf(item)[COUNT_FLAG] ?? null)) {
-      if (count === null) touch(item)[flag(`-=${COUNT_FLAG}`)] = null;
+      if (count === null) touch(item)[flag(COUNT_FLAG)] = _del;
       else touch(item)[flag(COUNT_FLAG)] = count;
     }
     if (!hostsSelections(item)) continue;
@@ -623,8 +637,8 @@ export async function settleSelections(actor, { skip = new Set(), dormant = fals
 
     // The Choose action is present exactly while a slot is open.
     const wantAction = !dormant && slots.some((slot) => slot.open > 0);
-    const actions = reservedActions(item, SELECT_ACTION_ID, wantAction);
-    if (actions) touch(item)["system.actions"] = actions;
+    const action = reservedUpdate(item, SELECT_ACTION_ID, wantAction);
+    if (action) Object.assign(touch(item), action);
 
     // The description line. Only text this wrote is taken out; an edited line stays.
     const note = noteFor(slots);
@@ -634,7 +648,7 @@ export async function settleSelections(actor, { skip = new Set(), dormant = fals
       if (stamp && description.includes(stamp)) description = description.replace(stamp, "");
       touch(item)["system.description.value"] = description + note;
       if (note) touch(item)[flag(NOTE_FLAG)] = note;
-      else touch(item)[flag(`-=${NOTE_FLAG}`)] = null;
+      else touch(item)[flag(NOTE_FLAG)] = _del;
     }
 
     // A filled feature is set aside, and comes back when a slot reopens.
@@ -652,7 +666,7 @@ export async function settleSelections(actor, { skip = new Set(), dormant = fals
     } else if (!move && home) {
       // Only if it is still where this put it.
       if (subType === home.to) touch(item)["system.subType"] = home.from;
-      touch(item)[flag(`-=${HOME_FLAG}`)] = null;
+      touch(item)[flag(HOME_FLAG)] = _del;
     }
   }
 

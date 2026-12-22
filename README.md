@@ -1,9 +1,8 @@
 # PF1 Enhanced Links
 
 A module for the Foundry VTT **Pathfinder 1e** system that extends an item's
-**Links** tab with two gate-driven sub-tabs. It generalizes the system's built-in
-*class associations* and *supplements* so that any class-associated item — feats,
-templates, races — can grant nested content and hand its spells to the correct
+**Links** tab. The system's own *Supplements* gain archetypes, prerequisites, new names,
+flags, and scripts, and a **Spell Supplements** tab hands an item's spells to the correct
 spellbook automatically.
 
 > **Status:** early development. The configuration UI, the storage, and the engine
@@ -12,28 +11,29 @@ spellbook automatically.
 
 ## The tabs
 
-Both appear inside an item's **Links** tab, alongside the system's own link types.
-Each row carries a <i class="fa-solid fa-book"></i> book icon that opens the linked
-item's sheet, exactly like the system's built-in link sections.
+Both are inside an item's **Links** tab.
 
-Wherever a list is **level-gated**, it is sorted by level (ties by name): the Class
-Features tab, Spell Supplements with *Level gating* enabled, and the archetype
-exclusion checklist. A level you type saves right away, and the row moves to its new
+Spell Supplements with *Level gating* enabled and the archetype checklist are sorted by
+level (ties by name). A level you type saves right away, and the row moves to its new
 place when you leave the field. The stored link order itself is never rewritten.
 
-### Class Features
-Drop items here and give each a **level**. When the item's associated class
-(`system.class`) reaches that level on an actor, the dropped item is added as a
-child and inherits the same class association — the same behavior as a class's
-own associations, but hosted on a class feature instead of the class.
+### Supplements
+This is the system's own tab. A row with a **level** is added when the item's associated
+class (`system.class`) reaches that level on an actor. A row without one is added together
+with the item. The system's level-up window lists the rows of the new level.
 
-**Replaces class features (archetypes).** Enable "Replaces class features" and
-drop the **base class** to see its class associations as a checklist; tick the
-ones this feature replaces. On an actor, replaced features are blocked from being
-granted on level-up and removed if already present — so a class feature that grants
-its own replacements *and* replaces base features expresses an archetype end to
-end. (The base-class picker is required because a compendium feature doesn't yet
-know which class it belongs to.)
+The system adds a feature's leveled rows only while its class gains a level. This module
+also adds them when the feature arrives after the class or before it, and when you change
+the rows on an actor's own copy. It is also what gives leveled rows everything below: new
+names, flags, scripts, and prerequisites.
+
+**Replaces class features (archetypes).** At the top of the tab on a class feature: enable
+"Replaces class features" and drop the **base class** to see its leveled features as a
+checklist; tick the ones this feature replaces. On an actor, replaced features are not
+granted on level-up, not listed in the level-up window, and removed if already present. A
+class feature that grants its own replacements *and* replaces base features is a complete
+archetype. (The base class is asked for because a compendium feature doesn't yet know which
+class it belongs to.)
 
 On an actor, a feature with "Replaces class features" on becomes a child of its
 class, so deleting the class removes the archetype too, along with everything the
@@ -42,10 +42,10 @@ archetype granted.
 ### Spell Supplements
 Drop **spells** here and pick a **destination**:
 
-- **Class Spellcasting** — the spells join the spellbook provided by the item's
+- **Class Spellcasting**: the spells join the spellbook provided by the item's
   associated class.
-- **Spell-like Abilities** — the spells join the actor's spell-like abilities book.
-- **Spellbook by kind** – the spells join one of the actor's spellbooks of a chosen
+- **Spell-like Abilities**: the spells join the actor's spell-like abilities book.
+- **Spellbook by kind**: the spells join one of the actor's spellbooks of a chosen
   **Kind** (arcane, divine, psychic, alchemy, or any), for an item with no class, such
   as a magic belt. With one such spellbook in use, it is picked by itself. With
   several, the item gets a **Choose Spellbook** action: use it to pick one. On the
@@ -56,7 +56,7 @@ When an item needs more than one choice, its Choose actions sit together after t
 item's own actions.
 
 A **Level gating** checkbox controls whether entries are gated. When enabled, each
-spell appears once the gate is met — the associated class's level (Class
+spell appears once the gate is met: the associated class's level (Class
 Spellcasting), the chosen spellbook's class level (Spellbook by kind), or the actor's
 Hit Dice (Spell-like Abilities). When disabled, the spells are present whenever the
 item is on the actor.
@@ -73,8 +73,8 @@ A **Require castable level** checkbox (Class Spellcasting and Spellbook by kind,
 adds a second condition: the spell also waits until the destination spellbook can
 cast that spell level. This is what lets a single feature serve both a full and a
 partial caster. Give each spell the level gate the full caster should get it at; the
-partial caster then receives it at whichever comes later — that gate or its own
-casting progression — and simply never receives spells of a level its progression
+partial caster then receives it at whichever comes later, that gate or its own
+casting progression, and simply never receives spells of a level its progression
 never reaches. Because the default is on, Class Spellcasting lists you configured
 before this option existed pick up the check too; untick it to go back to gating on
 class level alone.
@@ -82,8 +82,8 @@ class level alone.
 The check reads the book's caster type and casting progression only. It ignores the
 casting ability score, so ability damage or a temporary penalty can't make already
 granted spells vanish and reappear. (For a spellbook set to manual slots the system
-has no progression to consult and allows levels by caster type alone — up to 4th for
-low, 6th for medium — so on those books the entry's own level gate does the pacing.)
+has no progression to consult and allows levels by caster type alone, up to 4th for
+low and 6th for medium, so on those books the entry's own level gate does the pacing.)
 
 A **Domain/School spells** checkbox (Class Spellcasting and Spellbook by kind, off by
 default) marks
@@ -132,7 +132,7 @@ For example, a shadowdancer gets *darkness* 1/day at 3rd level, 2/day at 5th, an
 | *Darkness* | 3 | 7 | `floor((@class.level - 1) / 2)` |
 | *Deeper darkness* | 7 | | `3` |
 
-**Pools.** Spell-like spells can share one daily count ("1/day — *enlarge person*
+**Pools.** Spell-like spells can share one daily count ("1/day: *enlarge person*
 or *reduce person*"): pick the same **Pool** (A, B or C) on each row. A pool has a
 single Times/day, so editing it on one row changes the others, and a row joining a
 pool takes the pool's value. On the actor, using any spell in the pool spends the
@@ -142,7 +142,7 @@ link icon after its name on the actor sheet; hover it to see the rest of its poo
 **Granted-by icon.** Every spell these tabs put on an actor shows a
 <i class="fa-solid fa-gift"></i> gift icon after its name on the actor sheet. Hover
 it to see which item granted it and, for spell-like abilities, how many uses each
-one gives — e.g. *Race (1/day)*, *Feat (at will)*. A stacked spell lists every item
+one gives, e.g. *Race (1/day)*, *Feat (at will)*. A stacked spell lists every item
 contributing to it. A pool belongs to its item: two items that both use pool A
 don't share. Pools are ignored at 0 Times/day, since an at-will ability has no
 count to share.
@@ -153,13 +153,12 @@ is one spell at 3/day, and any at-will grant makes it at will. The new uses are
 available right away. Removing an item, or its level gate dropping, takes back only
 that item's share, and the spell goes when its last grant does. A spell granted by
 one item is that item's child, as usual; a spell granted by several is nobody's
-child, so deleting one of them can't delete it. Pooled spells never stack — each
-stays its own copy — because one count can't be both shared and separate.
+child, so deleting one of them can't delete it. Pooled spells never stack: each
+stays its own copy, because one count can't be both shared and separate.
 
 ## Create scripts on links
 
-Every row of **Class Features**, **Spell Supplements** and the system's own
-**Supplements** tab can carry scripts that run on the item **when that link creates
+Every row of **Supplements** and **Spell Supplements** can carry scripts that run on the item **when that link creates
 it**. Use them to grant a variant without a separate compendium entry: a
 cold-themed school's *fireball* that deals cold damage, or *align weapon* that can
 only align to good.
@@ -178,9 +177,9 @@ item, and `actor`, `token` and `shared` are available as usual. The scope also h
 A typical script just updates the new item:
 
 ```js
-const actions = item.toObject().system.actions;
-actions[0].damage.parts[0].types = ["cold"];
-await item.update({ "system.actions": actions });
+const damage = item.defaultAction.toObject().damage;
+damage.parts[0].types = ["cold"];
+await item.defaultAction.update({ damage });
 ```
 
 Notes:
@@ -188,16 +187,15 @@ Notes:
 - Scripts run **every time** the link creates the item: the first grant, a level
   gate crossed again, or re-adding a granted item that was deleted by hand. Editing a
   script doesn't change items that are already granted.
-- Class Features and Spell Supplements scripts run on the GM's client. Supplements
-  scripts run on the client of whoever added the parent item.
+- Scripts of leveled Supplements rows, and of Spell Supplements, run on the GM's client, or
+  with no GM connected on the client of whoever made the change. Those of other Supplements
+  rows run on the client of whoever added the parent item.
 - A spell-like spell from a row with scripts is always its own copy and never
   stacks with the same spell from another item. Its uses per day still come from
   the row's Times/day.
-- Removing a row from Class Features or Spell Supplements also removes its scripts.
-  Removing a row from the system's Supplements tab leaves them stored, and they come
-  back if you link the same item again.
-- On the Supplements and Class Features tabs, when the actor already has the item, a
-  newly added parent runs its scripts on that existing item. See below.
+- Removing a row also removes its scripts, new name, and flags.
+- On the Supplements tab, when the actor already has the item, a newly added parent runs
+  its scripts on that existing item. See below.
 
 ## Renaming on links
 
@@ -208,8 +206,8 @@ highlighted while a name is set, and its tooltip shows it. Clear the box to go b
 the original name.
 
 - The row still shows the linked item's own name.
-- Only an item the link **creates** is renamed. On the Supplements and Class Features
-  tabs, an item the actor already had keeps its name.
+- Only an item the link **creates** is renamed. On the Supplements tab, an item the actor
+  already had keeps its name.
 - The item's tag stays the one its original name gave it, so `@resources` keys and
   anything else keyed to the tag keep working.
 - The item remembers its original name in `flags.pf1-enhanced-links.renamedFrom`, for
@@ -228,8 +226,8 @@ set, and its tooltip lists them.
 
 - The flags are added to the item's own. A dictionary flag the item already has takes
   the row's value; nothing is removed.
-- Only an item the link **creates** gets them. On the Supplements and Class Features
-  tabs, an item the actor already had is left alone.
+- Only an item the link **creates** gets them. On the Supplements tab, an item the actor
+  already had is left alone.
 - Like scripts and renames, flags apply the next time the row creates its item, and a
   spell-like spell with row flags never stacks with another copy.
 
@@ -239,16 +237,16 @@ PF1's own **Supplements** create a new copy every time an item linking them is a
 even when the actor already has one. A second copy of a feature produces PF1's
 duplicate tag warnings. With **Don't duplicate linked items** on (a world setting,
 **on by default**), an actor that already has the item keeps its one copy. The new
-item shares it, and runs its create scripts on it. **Class Features** grants work the
-same way: a feature the actor already has, for example from a class or another feat,
-is shared rather than granted a second time.
+item shares it, and runs its create scripts on it. Leveled rows work the same way: a
+feature the actor already has, for example from a class or another feat, is shared rather
+than granted a second time.
 
 - **Counts as already present:** the same source item, or an item of the same type
   and subtype with the same identifier (tag). A class feature never counts as a copy
   of the feat it supplies, even when both have the same name.
 - **Always copied:** physical items (two kits that each grant rope give two ropes)
   and spells.
-- **Removing one parent**, or one Class Features level gate dropping, leaves a shared
+- **Removing one parent**, or the class dropping below one row's level, leaves a shared
   item in place for the others. It goes when the last item that granted it is
   removed. An item that was already on the actor before a link shared it (added by
   hand, or from a class) is never removed this way.
@@ -301,6 +299,8 @@ set:
   the class's hit die size. It starts filled in with `@level * (@hd + 1) / 2`, the die's
   average per level (4.5 for a d8), rounded down; clear it to keep the class's own HP.
 
+This level is not the row's own **level**, which is when the row is granted.
+
 Blank fields keep the class's own. The button shows the level once set, and its tooltip shows
 both.
 
@@ -320,8 +320,8 @@ feats and class features, and on races. Until it's configured it's hidden: tick 
 ### Granting a spellbook
 
 Set **Own spellbook** to **Grant a spellbook**. The actor then has that spellbook
-for as long as the item is on it. When the item leaves, the book is switched off
-and its spells stay in it, the same as when a class is removed.
+for as long as the item is on it. When the item leaves, the book goes. Its spells stay on
+the actor, out of sight, and are back in the book when the item returns.
 
 - **Book name** is what the book is called on the actor's Spells tab. Blank uses the
   item's name.
@@ -337,9 +337,8 @@ and its spells stay in it, the same as when a class is removed.
 - **Type**, **Progression**, **Spellcasting Ability**, **Spellcasting Type**,
   **Domain/School Slots**, **Level Offset**, and **Has Cantrips/Orisons** are the
   same settings a class has.
-- **Spellcasting Type** *Psionic manifesting* (with pf1-psionics active) makes a
-  psionic manifester instead of a spellbook. It has no Spell list, Type, or
-  Domain/School Slots.
+- **Spellcasting Type** *Psionic manifesting* does nothing for now: PF1 Psionics has no
+  version for this Foundry version. The setting is kept.
 - With PF1 Enhanced Spellbooks active, the book's **Spellbook** setting is here too.
 
 For example, a rogue archetype that casts from the wizard list: Level from
@@ -352,16 +351,14 @@ Notes:
 
 - A setting you change on the actor's book stays until you change that same setting
   on the item.
-- **Level Offset** is added to the book's caster level formula beside anything
-  already there, so other offsets stay when you change it.
+- **Level Offset** is added to the book's caster level while the item is there, and named
+  in the caster level's tooltip.
 - When an archetype replaces the class feature that grants a class's book with one
-  of its own, the new feature takes over the same book and the spells in it.
+  of its own, the new feature's book takes over the spells of the old one.
 - If the class itself still has spellcasting set up, you get a warning: the class
   makes a book of its own too.
-- A class sheet hides its Spell Casting section (and pf1-psionics' Manifesting
-  section) when that class has none of its own: set it on a class feature instead.
-- PF1 has three spellbooks besides spell-like abilities. If none is free you get a
-  warning and no book is granted.
+- A class sheet hides its Spell Casting section when that class has none of its own: set it
+  on a class feature instead.
 - With Level from *Associated class*, that class has to be on the actor.
 - **Spell Supplements** in Class Spellcasting mode route into a granted book of the
   same class, and use its Spell list for spell levels.
@@ -378,9 +375,8 @@ Every setting starts at **No change**. Only the ones you set are touched:
   **Has Cantrips/Orisons**, and **Domain/School Slots** replace the book's value.
 - **Spell list** makes the book read another class's spell list, as described
   above, and **Highest spell level** caps it.
-- The **Offsets** are added to the book's own formulas, beside anything already
-  there: **Level Offset** to caster level, **Cast Per Day** and **Prepared / Known**
-  to every spell level.
+- **Cast Per Day** and **Prepared / Known** are added to the book's own formulas for every
+  spell level, beside anything already there. **Level Offset** is added to caster level.
 
 | Example | Settings |
 |---|---|
@@ -399,7 +395,7 @@ Notes:
   the feature is there and when it is removed.
 - If two features change the same setting, the later one wins and you get a warning.
   Removing the later one brings the earlier one's value back.
-- The class has to be on the actor and have a spellbook in use.
+- The class has to be on the actor and have a spellbook.
 
 ### Spell rules
 
@@ -420,8 +416,8 @@ to the number the rules add up to.
 A class feature can add its class's levels to another class's spellcasting. Each row
 under **Advance other spellcasting** is one advancement:
 
-- **Advances** is the kind of spellbook: Arcane, Divine, Psychic, Alchemy, Any
-  spellcasting, or Psionic manifesting (shown when PF1 Psionics is active).
+- **Advances** is the kind of spellbook: Arcane, Divine, Psychic, Alchemy, or Any
+  spellcasting.
 - **At** is when the class advances it: Every level, Every level except, or Only at
   levels.
 - **Levels** lists the class levels for the last two, for example `1, 5, 9`.
@@ -441,22 +437,20 @@ the actor.
 - The feature's Spellcasting section shows each row's **Target**. The
   <i class="fa-solid fa-rotate-left"></i> icon next to it resets that choice.
 
-**What it changes.** The levels are added to the chosen book's **Class Level
-Modification** field, in the book's settings on the actor's Spells tab. That raises
-spells per day, spells known, and caster level. Removing the feature or its class
-takes the levels back out. Anything you typed into that field yourself is kept.
+**What it changes.** The levels are added to the chosen book's class level, which raises
+spells per day, spells known, and caster level. The caster level's tooltip names the
+feature. Nothing is written to the book, so nothing is left behind when the feature or its
+class goes or is disabled.
 
 Notes:
 
-- The book needs **Auto Calculate Spell Slots** on, or the field is ignored. You get
-  a warning when it is off.
+- The book needs its automatic spell slots on, or the levels don't count. You get a warning
+  when they are off.
 - The spell-like abilities book is never offered, and a feature never advances its
   own class's book.
 - Two rows of one feature can't pick the same book.
-- If the field already counts the class in a formula you wrote by hand, it is left
-  alone and you get a warning.
-- Psionic rows need a PF1 Psionics version whose manifesters have a Class Level
-  Modification field. On a version without it you get a warning and nothing changes.
+- If you typed a prestige class into the book's class level offset yourself, take it out: it
+  counts twice otherwise.
 - With **PF1 New Script Hooks** active, the Choose Spellcasting action opens its
   prompt directly. Without it, PF1's use dialog appears first.
 
@@ -622,8 +616,8 @@ Three values are added to an item's roll data on an actor, for its Changes and f
 formulas other modules read through it, such as roll-bonuses:
 
 - `@item.slotLevel`: the level the item was gained at. For a picked item, that's
-  the level of the feature that picked it. For an item a class or a Class Features
-  row grants, it's the level on that link. It's 0 when nothing records a level.
+  the level of the feature that picked it. For an item a leveled
+  Supplements row grants, it's the level on that row. It's 0 when nothing records a level.
 - `@item.pickCount`: how many slots hold a repeatable pick, and 1 for anything else.
 - `@item.countSince.<tag>`: how many of the actor's active items carry the tag
   and were gained at or after this item's level. The tag is written the way
@@ -681,8 +675,7 @@ is always listed.
 ## Child items
 
 An item another item brought onto the character is that item's **child**: a pick
-from Selections, a system Supplement, a grant from the Class Features tab, a class's
-own level-up feature, or anything linked by hand on the system's Children tab.
+from Selections, a Supplement, a class's own level-up feature, or anything linked by hand on the system's Children tab.
 
 - **Listed under its parent.** On the Features, Inventory, and Combat tabs, a child in
   the same section as its parent is moved under it and indented. A child in another
@@ -739,21 +732,41 @@ touched.
 
 | Tab | Requires an associated class? | Appears on |
 |---|---|---|
-| Class Features | yes | class-associated items (feats, etc.) |
-| Spell Supplements — Class Spellcasting | yes | class-associated items |
-| Spell Supplements — Spell-like Abilities | no | any item that supports links |
-| Spell Supplements – Spellbook by kind | no | items with actions (not races, classes, or containers) |
-| Spellcasting (Advanced tab) – grant by class level, modify, advance | yes | class-associated items |
-| Spellcasting (Advanced tab) – grant by Hit Dice | no | feats and races |
+| Supplements with a level | yes | classes, class features, and feats |
+| Supplements: Replaces class features | yes | class features |
+| Spell Supplements: Class Spellcasting | yes | class features and feats |
+| Spell Supplements: Spell-like Abilities | no | any item that supports links |
+| Spell Supplements: Spellbook by kind | no | items with actions (not races, classes, or containers) |
+| Spellcasting (Advanced tab): grant by class level, modify, advance | yes | class-associated items |
+| Spellcasting (Advanced tab): grant by Hit Dice | no | feats and races |
 | Selections (Advanced tab) | no | feats |
 
 ## Compatibility
 
-- Foundry VTT **v13**
-- Pathfinder 1e system **v11.x**
+- Foundry VTT **v14**
+- Pathfinder 1e system **v12**
 - **lib-wrapper** (required)
 - **PF1 New Script Hooks** (recommended): lets the Choose Spellcasting and Choose
   Selection actions open their prompts without PF1's use dialog appearing first.
+
+## Coming from Foundry v13
+
+The first time a GM opens the world, after the system's own migration, this module converts
+what it stored: Class Features rows become Supplements rows with a level, with their names,
+flags, and scripts, and its spellbook records move to the system's new spellbook items. It
+grants and removes nothing until that is done. A message says how much was converted, and
+names any spellbook whose level offset to check.
+
+Compendiums are converted on request, from the console (F12) as a GM, once the system has
+migrated them:
+
+```js
+await pf1EnhancedLinks.convertPacks(["my-module.my-pack"]);                    // report only
+await pf1EnhancedLinks.convertPacks(["my-module.my-pack"], { dryRun: false }); // convert
+```
+
+A locked compendium is skipped unless you add `unlock: true`. Until its compendium is
+converted, a feature from it arrives without the items of its old Class Features rows.
 
 ## License
 

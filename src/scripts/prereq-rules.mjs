@@ -6,15 +6,11 @@
 
 /**
  * Parent flag: [{ uuid, bab, hd, skills: [{ skill, sub, ranks }], skillsAny,
- * features: [{ uuid, name, type, tag }], featuresAny }].
+ * features: [{ uuid, name, type, tag }], featuresAny }]. `skill` is a full skill
+ * identifier ("climb", "knowledge.arcana") or a grouping ("craft"); `sub` names one of
+ * a grouping's subskills by identifier or name.
  */
 export const PREREQ_FLAG = "supplementPrereqs";
-
-/** Pseudo skill key: the highest rank among the Knowledge skills. */
-export const KNOWLEDGE = "knowledge";
-
-/** PF1's Knowledge skills and any module's (kps, kma) share this key shape. */
-const KNOWLEDGE_KEY = /^k[a-z]{2}$/;
 
 const count = (v) => {
   const n = Number(v);
@@ -27,9 +23,7 @@ const text = (v) => (typeof v === "string" ? v.trim() : "");
 export const slug = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 function normalizeSkill(s) {
-  const skill = text(s?.skill);
-  const sub = skill === KNOWLEDGE ? "" : text(s?.sub);
-  return { skill, sub: sub || null, ranks: count(s?.ranks) };
+  return { skill: text(s?.skill), sub: text(s?.sub) || null, ranks: count(s?.ranks) };
 }
 
 function normalizeFeature(f) {
@@ -76,33 +70,17 @@ export function withPrereq(stored, entry, key = (u) => u) {
   return isEmpty(clean) ? list : [...list, clean];
 }
 
-/** A family's subskill key for a named subskill: the key itself, else one whose key or name matches. */
-export function findSubskill(subSkills, sub) {
-  if (!subSkills || !sub) return null;
-  if (subSkills[sub]) return sub;
-  const want = slug(sub);
-  return Object.entries(subSkills).find(([k, s]) => slug(k) === want || slug(s?.name) === want)?.[0] ?? null;
-}
-
 /**
- * A skill's rank. With `sub`, that one subskill's (0 when the actor lacks it); without,
- * the skill's own rank or its highest subskill; the highest Knowledge for the pseudo-key.
- * `find(family, sub, subSkills)` picks the actor's subskill key.
+ * A skill's rank from an actor's skills, [{ id, grouping, identifier, name, rank }].
+ * With `sub`, that one subskill's (0 when the actor lacks it); without, the skill's own
+ * rank or its highest subskill's.
  */
-export function skillRank(skills, key, sub = null, find = (_f, s, subs) => findSubskill(subs, s)) {
-  if (!skills) return 0;
-  if (key === KNOWLEDGE) {
-    return Math.max(0, ...Object.entries(skills).filter(([k]) => KNOWLEDGE_KEY.test(k)).map(([k]) => skillRank(skills, k)));
-  }
-  const skill = skills[key];
-  if (!skill) return 0;
-  const subSkills = skill.subSkills ?? {};
-  if (sub) {
-    const found = find(key, sub, subSkills);
-    return found && subSkills[found] ? Number(subSkills[found].rank) || 0 : 0;
-  }
-  const subs = Object.values(subSkills).map((s) => Number(s?.rank) || 0);
-  return Math.max(Number(skill.rank) || 0, ...subs);
+export function skillRank(skills, id, sub = null) {
+  const want = slug(sub);
+  const rows = (skills ?? []).filter((s) =>
+    sub ? s.grouping === id && (slug(s.identifier) === want || slug(s.name) === want) : s.id === id || s.grouping === id
+  );
+  return Math.max(0, ...rows.map((s) => Number(s.rank) || 0));
 }
 
 /**
@@ -120,10 +98,10 @@ export function holds(held, feature, key = (u) => u) {
  * What isn't met. All-mode lists: one row per failed member. Any-mode lists with more
  * than one member: one row naming every member, only when none is met.
  * @param {object} prereq        A normalized entry.
- * @param {object} stats         { bab, hd, skills, held, key, find } read off the actor.
+ * @param {object} stats         { bab, hd, rank(skill, sub), held, key } read off the actor.
  * @returns {object[]}           { kind: "bab"|"hd"|"skill"|"skillAny"|"feature"|"featureAny", ... }
  */
-export function unmet(prereq, { bab = 0, hd = 0, skills = {}, held = [], key, find } = {}) {
+export function unmet(prereq, { bab = 0, hd = 0, rank = () => 0, held = [], key } = {}) {
   if (isEmpty(prereq)) return [];
   const out = [];
   if (prereq.bab && bab < prereq.bab) out.push({ kind: "bab", need: prereq.bab, have: bab });
@@ -133,7 +111,7 @@ export function unmet(prereq, { bab = 0, hd = 0, skills = {}, held = [], key, fi
     skill,
     sub: sub ?? null,
     need: ranks,
-    have: skillRank(skills, skill, sub, find),
+    have: rank(skill, sub ?? null),
   }));
   const shortRows = rows.filter((r) => r.have < r.need);
   if (prereq.skillsAny && rows.length > 1) {

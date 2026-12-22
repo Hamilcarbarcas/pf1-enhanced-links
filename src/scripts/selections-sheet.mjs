@@ -3,6 +3,7 @@
 
 import { MODULE_ID } from "./enhanced-links.mjs";
 import { makeCollapsible, setBadge } from "../common/sheet/collapse.mjs";
+import { registerSheetSection } from "../common/sheet/inject.mjs";
 import {
   GRANT_AS,
   KEEP_FLAG,
@@ -35,7 +36,7 @@ const LOG = "PF1 Enhanced Links |";
 const MARKER = "pf1el-sel";
 const ICON = "fa-solid fa-list-check";
 
-const t = (key) => game.i18n.localize(key);
+const t = (key, data) => _loc(key, data);
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
 /** Save keys under the module's flags. The section redraws itself where it needs to. */
@@ -92,7 +93,7 @@ function picksMarkup(item, row, editable) {
     .join("");
   const open =
     slot.open > 0
-      ? `<li class="${MARKER}-open"><span>${esc(game.i18n.format("PF1EL.Sel.Open", { n: slot.open }))}</span>${
+      ? `<li class="${MARKER}-open"><span>${esc(t("PF1EL.Sel.Open", { n: slot.open }))}</span>${
           item.isOwner ? `<a class="${MARKER}-choose"><i class="fa-solid fa-hand-pointer"></i> ${t("PF1EL.Sel.Choose")}</a>` : ""
         }</li>`
       : "";
@@ -305,7 +306,7 @@ function badgeText(item) {
   if (grantsPicks(item)) parts.push(t("PF1EL.Sel.Badge.Grants"));
   if (hasOptionRules(item)) {
     const rules = ruleCount(getOption(item));
-    parts.push(rules ? game.i18n.format("PF1EL.Sel.Badge.Rules", { n: rules }) : t("PF1EL.Sel.Badge.Option"));
+    parts.push(rules ? t("PF1EL.Sel.Badge.Rules", { n: rules }) : t("PF1EL.Sel.Badge.Option"));
   }
   return parts.join(", ");
 }
@@ -334,23 +335,27 @@ async function droppedDocument(event, item, kind) {
   return doc;
 }
 
-/** Draw the section, replacing `old` in place when given. */
-function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
-  const item = app.item;
-  const editable = app.isEditable;
-  const configured = !!getRole(item) || !!pickedFor(item);
+const configuredOf = (item) => !!getRole(item) || !!pickedFor(item);
+
+const section = registerSheetSection({
+  id: `${MODULE_ID}.selections`,
+  host: "item",
+  part: "advanced",
   // Nothing to show on a sheet that can't be edited.
-  if (!editable && !configured) return void old?.remove();
+  when: (app) => hostsSelections(app.item) && (app.isEditable || configuredOf(app.item)),
+  render: (app) => sectionMarkup(app.item, { editable: app.isEditable, listId: `${MARKER}-${app.id}` }),
+  activate,
+});
 
-  const holder = document.createElement("div");
-  holder.innerHTML = sectionMarkup(item, { editable, listId: `${MARKER}-${app.appId}` });
-  const section = holder.firstElementChild;
+/** The entry a redraw puts the cursor back in: window -> { row, entry class }. */
+const refocus = new WeakMap();
 
-  // The kit sorts it among the Advanced tab's other sections.
-  if (old) old.replaceWith(section);
-  else tab.append(section);
-
-  const redraw = (options) => section.isConnected && draw(app, tab, section, options);
+function activate(app, root) {
+  const { item } = app;
+  const redraw = (focus = null) => {
+    if (focus) refocus.set(app, focus);
+    section.refresh(app);
+  };
   const rowOf = (el) => el.closest("[data-row]")?.dataset.row;
   const editRow = async (rowId, change) => {
     const rows = getSelections(item);
@@ -371,8 +376,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     }
   };
 
-  section.querySelector("[data-role]")?.addEventListener("change", async (ev) => {
-    ev.stopPropagation();
+  root.querySelector("[data-role]")?.addEventListener("change", async (ev) => {
     const role = ev.currentTarget.value || null;
     const changes = { [ROLE_FLAG]: role };
     // A granting feature with no rows has nothing to edit yet.
@@ -381,13 +385,13 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     redraw();
   });
 
-  section.querySelector(`.${MARKER}-add`)?.addEventListener("click", async (ev) => {
+  root.querySelector(`.${MARKER}-add`)?.addEventListener("click", async (ev) => {
     ev.preventDefault();
     await save(item, { [ROWS_FLAG]: [...getSelections(item), newRow()] });
     redraw();
   });
 
-  for (const a of section.querySelectorAll(`.${MARKER}-delete`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-delete`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const rowId = rowOf(ev.currentTarget);
@@ -396,10 +400,8 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  // The sheet submits on change; these controls save themselves.
-  for (const el of section.querySelectorAll("[data-field]")) {
-    el.addEventListener("change", async (ev) => {
-      ev.stopPropagation();
+  for (const el of root.querySelectorAll("[data-field]")) {
+    el.addEventListener("change", async () => {
       const field = el.dataset.field;
       let value;
       if (field in NUMBER_FIELDS) {
@@ -418,19 +420,16 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const el of section.querySelectorAll(`.${MARKER}-spell-entry`)) {
+  for (const el of root.querySelectorAll(`.${MARKER}-spell-entry`)) {
     const add = async () => {
       const tag = el.value.trim();
       if (!tag || el.dataset.saving) return;
       el.dataset.saving = "1";
       const rowId = rowOf(el);
       await editRow(rowId, (row) => (row.spellLists = [...new Set([...row.spellLists, tag])]));
-      redraw({ focusRow: rowId, focus: "spell" });
+      redraw({ row: rowId, entry: `${MARKER}-spell-entry` });
     };
-    el.addEventListener("change", (ev) => {
-      ev.stopPropagation();
-      add();
-    });
+    el.addEventListener("change", add);
     el.addEventListener("input", (ev) => {
       if (ev.inputType === "insertReplacementText") add();
     });
@@ -441,7 +440,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const a of section.querySelectorAll(`.${MARKER}-unspell`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-unspell`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const tag = ev.currentTarget.closest("[data-spell-list]")?.dataset.spellList;
@@ -450,7 +449,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const el of section.querySelectorAll(`.${MARKER}-tag-entry`)) {
+  for (const el of root.querySelectorAll(`.${MARKER}-tag-entry`)) {
     const add = async () => {
       const tag = el.value.trim();
       // Enter and the change it causes both arrive here.
@@ -458,12 +457,9 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
       el.dataset.saving = "1";
       const rowId = rowOf(el);
       await editRow(rowId, (row) => (row.tags = [...new Set([...row.tags, tag])]));
-      redraw({ focusRow: rowId });
+      redraw({ row: rowId, entry: `${MARKER}-tag-entry` });
     };
-    el.addEventListener("change", (ev) => {
-      ev.stopPropagation();
-      add();
-    });
+    el.addEventListener("change", add);
     // Picking a suggestion adds it without a further keypress.
     el.addEventListener("input", (ev) => {
       if (ev.inputType === "insertReplacementText") add();
@@ -476,7 +472,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const a of section.querySelectorAll(`.${MARKER}-untag`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-untag`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const tag = ev.currentTarget.closest("[data-tag]")?.dataset.tag;
@@ -485,7 +481,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const zone of section.querySelectorAll(`.${MARKER}-drop`)) {
+  for (const zone of root.querySelectorAll(`.${MARKER}-drop`)) {
     zone.addEventListener("dragover", (ev) => ev.preventDefault());
     zone.addEventListener("drop", async (ev) => {
       ev.preventDefault();
@@ -499,7 +495,7 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const a of section.querySelectorAll(`.${MARKER}-unlist`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-unlist`)) {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const uuid = ev.currentTarget.closest("[data-uuid]")?.dataset.uuid;
@@ -508,9 +504,8 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const el of section.querySelectorAll("[data-opt]")) {
-    el.addEventListener("change", async (ev) => {
-      ev.stopPropagation();
+  for (const el of root.querySelectorAll("[data-opt]")) {
+    el.addEventListener("change", async () => {
       const key = el.dataset.opt;
       let value = el.type === "checkbox" ? el.checked : el.value.trim();
       // Blank means no minimum.
@@ -518,12 +513,12 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
       await save(item, { [`${OPTION_FLAG}.${key}`]: value });
       // Branch only shows beside a group.
       if (key === "group") return void redraw();
-      setBadge(section, badgeText(item));
+      setBadge(root, badgeText(item));
     });
   }
 
   // Picks are saved with a normal render, so the sheet redraws itself.
-  for (const a of section.querySelectorAll(`.${MARKER}-reset`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-reset`)) {
     a.addEventListener("click", (ev) => {
       ev.preventDefault();
       const index = Number(ev.currentTarget.closest("[data-pick]")?.dataset.pick);
@@ -531,49 +526,48 @@ function draw(app, tab, old = null, { focusRow = null, focus = "tag" } = {}) {
     });
   }
 
-  for (const a of section.querySelectorAll(`.${MARKER}-choose`)) {
+  for (const a of root.querySelectorAll(`.${MARKER}-choose`)) {
     a.addEventListener("click", (ev) => {
       ev.preventDefault();
       openPicker(item);
     });
   }
 
-  section.querySelector(`.${MARKER}-unpick`)?.addEventListener("click", (ev) => {
+  root.querySelector(`.${MARKER}-unpick`)?.addEventListener("click", (ev) => {
     ev.preventDefault();
     const from = pickedFor(item);
     if (from) resetPick(from.feature, from.rowId, from.index);
   });
 
-  section.querySelector("[data-keep]")?.addEventListener("change", async (ev) => {
-    ev.stopPropagation();
+  root.querySelector("[data-keep]")?.addEventListener("change", async (ev) => {
     await save(item, { [KEEP_FLAG]: ev.currentTarget.checked });
   });
 
-  makeCollapsible(app, section, {
+  makeCollapsible(app, root, {
     key: "selections",
     marker: MARKER,
-    configured,
+    configured: configuredOf(item),
     badge: badgeText(item),
     title: t("PF1EL.Cast.Toggle"),
     niche: true,
   });
 
-  if (focusRow) {
-    const entry = focus === "spell" ? `${MARKER}-spell-entry` : `${MARKER}-tag-entry`;
-    section.querySelector(`[data-row="${focusRow}"] .${entry}`)?.focus();
-  }
+  const focus = refocus.get(app);
+  if (!focus) return;
+  refocus.delete(app);
+  root.querySelector(`[data-row="${focus.row}"] .${focus.entry}`)?.focus();
 }
 
 /**
  * Actor sheet rows of granting features: one with a pick to make is colored and gains
  * a Choose tag that opens the picker.
  */
-Hooks.on("renderActorSheetPF", (app, html) => {
+Hooks.on("renderActorSheetPF", (app) => {
   const actor = app.actor;
   // Paused for uninstall, a pick would be recorded and never granted.
   if (!actor || isDormant()) return;
   try {
-    const root = html?.[0] ?? html;
+    const root = app.element;
     for (const item of actor.items) {
       if (!hostsSelections(item)) continue;
       const rows = root.querySelectorAll(`li.item[data-item-id="${item.id}"]`);
@@ -586,7 +580,7 @@ Hooks.on("renderActorSheetPF", (app, html) => {
         row.classList.add(`${MARKER}-pending`);
         const tag = document.createElement("a");
         tag.className = `${MARKER}-tag`;
-        const label = open > 1 ? game.i18n.format("PF1EL.Sel.TagMany", { n: open }) : t("PF1EL.Sel.Choose");
+        const label = open > 1 ? t("PF1EL.Sel.TagMany", { n: open }) : t("PF1EL.Sel.Choose");
         tag.innerHTML = `<i class="fa-solid fa-hand-pointer"></i> ${esc(label)}`;
         tag.dataset.tooltip = "PF1EL.Sel.TagHint";
         // The name row posts the item to chat on click; the tag only opens the picker.
@@ -600,20 +594,5 @@ Hooks.on("renderActorSheetPF", (app, html) => {
     }
   } catch (err) {
     console.error(LOG, "marking selection rows failed", err);
-  }
-});
-
-Hooks.on("renderItemSheetPF", (app, html) => {
-  const item = app.item;
-  if (!item || !hostsSelections(item)) return;
-  try {
-    const root = html?.[0] ?? html;
-    const tab = root.querySelector('.tab[data-tab="advanced"]');
-    if (!tab) return;
-    const body = tab.querySelector(":scope > .flexcol") ?? tab;
-    body.querySelector(`:scope > .${MARKER}`)?.remove();
-    draw(app, body);
-  } catch (err) {
-    console.error(LOG, "selections section failed", err);
   }
 });
