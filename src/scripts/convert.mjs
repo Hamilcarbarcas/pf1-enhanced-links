@@ -88,10 +88,10 @@ async function convertActor(actor, { dryRun, report }) {
   if (manual.length) report.check.push(`${actor.name}: ${manual.join(", ")}`);
   if (dryRun) return;
 
-  const options = { render: false };
-  if (items.length) await actor.updateEmbeddedDocuments("Item", items, options);
-  if (books.length) await actor.updateEmbeddedDocuments("Item", books, options);
-  if (spent.length) await actor.update(Object.fromEntries(spent.map((key) => [flag(key), _del])), options);
+  // New options each time: Foundry writes the operation's parent into the object it is given.
+  if (items.length) await actor.updateEmbeddedDocuments("Item", items, { render: false });
+  if (books.length) await actor.updateEmbeddedDocuments("Item", books, { render: false });
+  if (spent.length) await actor.update(Object.fromEntries(spent.map((key) => [flag(key), _del])), { render: false });
 }
 
 const newReport = () => ({ actors: [], items: 0, profiles: 0, check: [], failed: [] });
